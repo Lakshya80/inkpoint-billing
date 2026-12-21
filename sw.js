@@ -1,5 +1,9 @@
-const CACHE = 'inkpoint-v1';
-const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const CACHE = 'inkpoint-online-v2';
+const FILES = [
+  './', './index.html', './app.js', './config.js', './manifest.json',
+  './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+  './lib/supabase.js', './lib/xlsx.full.min.js', './lib/jspdf.umd.min.js', './lib/jszip.min.js'
+];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));

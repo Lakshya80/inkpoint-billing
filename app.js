@@ -1,0 +1,780 @@
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
+const rs = n => 'Rs. ' + Math.round(Number(n) || 0).toLocaleString('en-IN');
+const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const fmtDate = d => d ? String(d).slice(0, 10).split('-').reverse().join('-') : '';
+const clone = o => JSON.parse(JSON.stringify(o));
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+const isTouch = navigator.maxTouchPoints > 1;
+const NARROW_Q = '(max-width:1000px)';
+const narrow = () => matchMedia(NARROW_Q).matches;
+const thumbOf = p => p.replace(/\.jpg$/, '_t.jpg');
+const WA_ICON = '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.3 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .1-3.3-.8-2.8-1.1-4.5-3.9-4.7-4.1-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.8 2c.1.2.1.4 0 .5l-.4.6-.4.4c-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1 1.2 1 2.1 1.3 2.4 1.5.3.1.5.1.6-.1l.9-1c.2-.3.4-.2.6-.1l2 .9c.3.1.4.2.5.3.1.2.1.6-.1 1.1z"/></svg>';
+const MARK = '===== BACKUP DATA (do not edit below this line) =====';
+const CACHE_KEY = 'inkpoint_online_cache';
+const OLD_KEY = 'inkpoint_billing';
+const COLS = ['id', 'created_at', 'bill_no', 'type', 'date', 'name', 'mobile', 'reference', 'work', 'description', 'artist', 'amount', 'discount', 'paid', 'pay_mode', 'quote', 'follow', 'reminded_on', 'reminder_done', 'converted_to', 'photo', 'photo_archived'];
+const DEFAULT_SETTINGS = {
+  studio: { name: 'INKPOINT TATTOO', address: '', phone: '' },
+  artists: [], works: ['Tattoo', 'Piercing', 'Studs'],
+  references: ['Instagram', 'Google', 'Walk-in', 'Friend / Referral', 'Old Customer', 'WhatsApp', 'Facebook'],
+  lastBackup: null
+};
+
+/* ---------- Supabase layer ---------- */
+function makeApi() {
+  const cfg = window.INK_CONFIG;
+  const sb = supabase.createClient(cfg.url, cfg.key, { auth: { persistSession: true, autoRefreshToken: true } });
+  const ok = ({ data, error }) => { if (error) throw error; return data; };
+  const chunks = (arr, n) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
+  return {
+    async session() { return (await sb.auth.getSession()).data.session; },
+    async signIn(email, password) { ok(await sb.auth.signInWithPassword({ email, password })); },
+    async signOut() { await sb.auth.signOut(); },
+    async changePassword(password) { ok(await sb.auth.updateUser({ password })); },
+    async loadEntries() {
+      let all = [];
+      for (let from = 0; ; from += 1000) {
+        const d = ok(await sb.from('entries').select('*').order('created_at').range(from, from + 999));
+        all = all.concat(d);
+        if (d.length < 1000) break;
+      }
+      return all;
+    },
+    async saveEntry(row) { return ok(await sb.from('entries').upsert(row).select().single()); },
+    async saveEntries(rows) { for (const c of chunks(rows, 500)) ok(await sb.from('entries').upsert(c)); },
+    async deleteEntry(id) { ok(await sb.from('entries').delete().eq('id', id)); },
+    async nextBillNo() { return ok(await sb.rpc('next_bill_no')); },
+    async syncBillSeq() { ok(await sb.rpc('sync_bill_seq')); },
+    async loadSettings() { const d = ok(await sb.from('settings').select('data').eq('id', 1).maybeSingle()); return d && d.data; },
+    async saveSettings(data) { ok(await sb.from('settings').upsert({ id: 1, data })); },
+    async uploadPhoto(path, blob) { ok(await sb.storage.from('photos').upload(path, blob, { upsert: true, contentType: 'image/jpeg' })); },
+    async photoUrls(paths) {
+      const m = {};
+      for (const c of chunks(paths, 100)) ok(await sb.storage.from('photos').createSignedUrls(c, 3600)).forEach(x => { if (x.signedUrl) m[x.path] = x.signedUrl; });
+      return m;
+    },
+    async downloadPhoto(path) { return ok(await sb.storage.from('photos').download(path)); },
+    async deletePhotos(paths) { for (const c of chunks(paths, 900)) ok(await sb.storage.from('photos').remove(c)); }
+  };
+}
+
+/* ---------- State ---------- */
+let api = null, S = clone(DEFAULT_SETTINGS), E = [], user = null, lastRefresh = 0, uiReady = false;
+const cacheSave = () => { try { localStorage.setItem(CACHE_KEY, JSON.stringify({ S, E })); } catch (e) {} };
+const cacheLoad = () => { try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c) { S = Object.assign(clone(DEFAULT_SETTINGS), c.S); E = c.E || []; } } catch (e) {} };
+const toRow = e => { const r = {}; COLS.forEach(k => { if (e[k] !== undefined) r[k] = e[k]; }); return r; };
+const putLocal = row => { const i = E.findIndex(x => x.id === row.id); if (i >= 0) E[i] = row; else E.push(row); };
+
+/* ---------- UI helpers ---------- */
+function show(id) { ['loadingScreen', 'setupScreen', 'loginScreen', 'appScreen'].forEach(s => $('#' + s).style.display = s === id ? (s === 'appScreen' ? 'block' : 'flex') : 'none'); }
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.style.background = bad ? 'var(--danger)' : 'var(--accent)'; t.style.color = bad ? '#fff' : '#000'; t.style.display = 'block';
+  clearTimeout(t._t); t._t = setTimeout(() => t.style.display = 'none', bad ? 3500 : 2200);
+}
+let busyCount = 0;
+function busy(msg) { busyCount++; $('#busyText').textContent = msg || 'Please wait...'; $('#busy').style.display = 'flex'; }
+function busyText(msg) { $('#busyText').textContent = msg; }
+function unbusy() { busyCount = Math.max(0, busyCount - 1); if (!busyCount) $('#busy').style.display = 'none'; }
+function errMsg(e) {
+  const m = (e && (e.message || e.error_description || String(e))) || 'Something went wrong';
+  if (!navigator.onLine || /failed to fetch|network|load failed/i.test(m)) return 'No internet. Connect and try again.';
+  if (/jwt|session|not authenticated/i.test(m)) return 'Login expired. Please logout and login again.';
+  return m;
+}
+function setSync(online) { $('#sync').classList.toggle('off', !online); $('#sync span').textContent = online ? 'Online' : 'Offline'; }
+
+function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+function askShare(file) {
+  $('#shareText').textContent = file.name + ' is ready.';
+  $('#shareModal').style.display = 'flex';
+  $('#shareGo').onclick = async () => {
+    $('#shareModal').style.display = 'none';
+    try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') download(file, file.name); }
+  };
+}
+$('#shareCancel').onclick = () => $('#shareModal').style.display = 'none';
+async function shareFile(blob, name) {
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  if (isTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e.name === 'AbortError') return; if (e.name === 'NotAllowedError') { askShare(file); return; } }
+  }
+  download(blob, name);
+}
+
+/* ---------- Photos ---------- */
+function loadImage(blob) {
+  return new Promise((res, rej) => {
+    const img = new Image(), u = URL.createObjectURL(blob);
+    img.onload = () => { URL.revokeObjectURL(u); res(img); };
+    img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('Could not read this photo')); };
+    img.src = u;
+  });
+}
+async function compress(blob, max, q) {
+  const img = await loadImage(blob);
+  const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.round(img.naturalWidth * s), h = Math.round(img.naturalHeight * s);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+  return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('Photo error')), 'image/jpeg', q));
+}
+const urlCache = {};
+async function getUrls(paths) {
+  const now = Date.now(), need = [...new Set(paths)].filter(p => !urlCache[p] || urlCache[p].exp < now);
+  if (need.length) { const m = await api.photoUrls(need); for (const p in m) urlCache[p] = { url: m[p], exp: now + 50 * 60e3 }; }
+  const out = {}; paths.forEach(p => { if (urlCache[p]) out[p] = urlCache[p].url; }); return out;
+}
+async function fillThumbs(root) {
+  const imgs = [...root.querySelectorAll('img[data-thumb]')]; if (!imgs.length) return;
+  try { const m = await getUrls(imgs.map(i => i.dataset.thumb)); imgs.forEach(i => { if (m[i.dataset.thumb]) i.src = m[i.dataset.thumb]; }); } catch (e) {}
+}
+async function openPhoto(path) {
+  busy('Loading photo...');
+  try { const m = await getUrls([path]); if (!m[path]) throw new Error('Photo not found'); $('#photoBig').src = m[path]; $('#photoModal').style.display = 'flex'; }
+  catch (e) { toast(errMsg(e), true); } finally { unbusy(); }
+}
+$('#photoClose').onclick = () => { $('#photoModal').style.display = 'none'; $('#photoBig').src = ''; };
+$('#photoModal').onclick = ev => { if (ev.target.id === 'photoModal') $('#photoClose').click(); };
+const thumbHtml = e => e.photo
+  ? `<img class="thumb" data-thumb="${esc(thumbOf(e.photo))}" data-act="photo" data-id="${e.id}" alt="">`
+  : e.photo_archived ? '<div class="nothumb">in<br>backup</div>' : '<div class="nothumb">—</div>';
+
+/* ---------- Calculations ---------- */
+function calc(e) {
+  if (e.type === 'inquiry') return { total: 0, paid: 0, due: 0, status: e.converted_to ? 'Converted' : 'Inquiry' };
+  const total = Math.max(0, (Number(e.amount) || 0) - (Number(e.discount) || 0));
+  const paid = Number(e.paid) || 0, due = Math.max(0, total - paid);
+  return { total, paid, due, status: due <= 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Pending' };
+}
+const badgeCls = s => ({ Paid: 'b-paid', Partial: 'b-partial', Pending: 'b-pending', Inquiry: 'b-inq', Converted: 'b-conv' }[s]);
+const sortList = l => l.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.created_at).localeCompare(String(b.created_at)));
+
+/* ---------- Boot ---------- */
+async function boot() {
+  const cfg = window.INK_CONFIG || {};
+  if (!window.__MOCK_API__ && (!cfg.url || !cfg.key || /PASTE_/.test(cfg.url + cfg.key))) { show('setupScreen'); return; }
+  try { api = window.__MOCK_API__ || makeApi(); } catch (e) { show('setupScreen'); return; }
+  let session = null;
+  try { session = await api.session(); } catch (e) {}
+  if (!session) { show('loginScreen'); return; }
+  user = session.user;
+  await enterApp();
+}
+$('#loginForm').addEventListener('submit', ev => { ev.preventDefault(); doLogin(); });
+async function doLogin() {
+  const email = $('#lEmail').value.trim(), pw = $('#lPass').value;
+  $('#loginErr').textContent = '';
+  if (!email || !pw) { $('#loginErr').textContent = 'Enter email and password'; return; }
+  $('#loginBtn').disabled = true; $('#loginBtn').textContent = 'Logging in...';
+  try { await api.signIn(email, pw); user = (await api.session()).user; $('#lPass').value = ''; await enterApp(); }
+  catch (e) { $('#loginErr').textContent = /invalid/i.test(e.message || '') ? 'Wrong email or password' : errMsg(e); }
+  finally { $('#loginBtn').disabled = false; $('#loginBtn').textContent = 'Login'; }
+}
+async function enterApp() {
+  cacheLoad(); show('appScreen');
+  if (!uiReady) { uiReady = true; resetForm(); }
+  $('#userEmail').textContent = user && user.email || '';
+  renderAll();
+  await refresh(E.length > 0);
+  checkOldData(false);
+}
+async function refresh(silent) {
+  if (!silent) busy('Loading...');
+  try {
+    const [s, e] = await Promise.all([api.loadSettings(), api.loadEntries()]);
+    if (s) S = Object.assign(clone(DEFAULT_SETTINGS), s); else await api.saveSettings(S);
+    E = e; lastRefresh = Date.now(); cacheSave(); setSync(true); renderAll();
+  } catch (err) { setSync(false); if (!silent) toast(errMsg(err), true); }
+  finally { if (!silent) unbusy(); }
+}
+$('#refreshBtn').onclick = () => refresh(false);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user && Date.now() - lastRefresh > 30000) refresh(true); });
+addEventListener('online', () => user && refresh(true));
+addEventListener('offline', () => setSync(false));
+
+function renderAll() {
+  refreshSelects(); renderStats(); renderReminders(); updateLabels();
+  if ($('#tab-records').classList.contains('active')) renderRecords();
+  if ($('#tab-settings').classList.contains('active')) renderSettings();
+  if ($('#tab-excel').classList.contains('active')) renderExcelTab();
+}
+
+/* ---------- Tabs ---------- */
+$$('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+function showTab(name) {
+  $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === name));
+  $$('.tab').forEach(x => x.classList.toggle('active', x.id === 'tab-' + name));
+  if (name === 'records') renderRecords();
+  if (name === 'settings') renderSettings();
+  if (name === 'excel') renderExcelTab();
+  if (name === 'entry') renderReminders();
+  scrollTo(0, 0);
+}
+
+/* ---------- Stats & reminders ---------- */
+function renderStats() {
+  const t = today(), todays = E.filter(e => e.date === t), sales = todays.filter(e => e.type === 'sale');
+  $('#sSales').textContent = money(sales.reduce((s, e) => s + calc(e).total, 0));
+  $('#sCollected').textContent = money(sales.reduce((s, e) => s + calc(e).paid, 0));
+  $('#sCustomers').textContent = sales.length;
+  $('#sInquiries').textContent = todays.filter(e => e.type === 'inquiry').length;
+  const old = !S.lastBackup || (Date.now() - S.lastBackup) > 7 * 864e5;
+  $('#backupBanner').style.display = E.length && old ? 'block' : 'none';
+}
+function renderReminders() {
+  const t = today();
+  const list = E.filter(e => e.type === 'inquiry' && !e.converted_to && e.follow && e.follow <= t && e.reminded_on !== t && !e.reminder_done);
+  $('#remCard').style.display = list.length ? 'block' : 'none';
+  $('#remRows').innerHTML = list.map(e => `<tr class="remrow">
+    <td><b>${esc(e.name)}</b><br><small class="muted">${esc(e.mobile)}</small></td>
+    <td>${esc(e.work)}${e.description ? '<br><small class="muted">' + esc(e.description) + '</small>' : ''}</td>
+    <td class="muted">Asked ${fmtDate(e.date)}</td>
+    <td><div class="acts" style="justify-content:flex-end">
+      <button class="wa" title="WhatsApp" data-act="wa" data-id="${e.id}">${WA_ICON}</button>
+      <button class="btn sm" data-act="conv" data-id="${e.id}">→ Sale</button>
+      <button class="btn sec sm" data-act="done" data-id="${e.id}">Done</button></div></td></tr>`).join('');
+}
+
+/* ---------- WhatsApp ---------- */
+function sendWA(e) {
+  const studio = S.studio.name;
+  let msg;
+  if (e.type === 'inquiry') {
+    msg = `Hi ${e.name}, this is ${studio}. You had asked about ${e.work}${e.description ? ' (' + e.description + ')' : ''}. Would you like to book a slot? Just reply here and we will fix a time for you.`;
+  } else {
+    const c = calc(e);
+    msg = `Hi ${e.name}, thank you for visiting ${studio}!\nBill No: ${e.bill_no}\nWork: ${e.work}${e.description ? ' - ' + e.description : ''}\nTotal: Rs. ${c.total}\nPaid: Rs. ${c.paid}` +
+      (c.due > 0 ? `\nBalance Due: Rs. ${c.due}` : '') + `\n\nPlease follow the aftercare instructions. See you again!`;
+  }
+  window.open(`https://wa.me/91${e.mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+  if (e.type === 'inquiry') updateEntry(e, { reminded_on: today() }, true);
+}
+async function updateEntry(e, changes, quiet) {
+  const row = Object.assign({}, e, changes);
+  try { const saved = await api.saveEntry(toRow(row)); putLocal(saved); cacheSave(); renderAll(); return saved; }
+  catch (err) { if (!quiet) toast(errMsg(err), true); return null; }
+}
+
+/* ---------- Entry form ---------- */
+let form = {};
+function fillSelect(el, list, placeholder) {
+  const v = el.value;
+  el.innerHTML = (placeholder ? `<option value="">${placeholder}</option>` : '') + list.map(x => `<option>${esc(x)}</option>`).join('');
+  if (list.includes(v)) el.value = v;
+}
+function refreshSelects() {
+  fillSelect($('#fRef'), S.references, '-- Select --');
+  fillSelect($('#fWork'), S.works, '-- Select --');
+  fillSelect($('#fArtist'), S.artists, S.artists.length ? '-- Select --' : 'Add artists in Settings');
+}
+function setType(type) {
+  form.type = type;
+  $('#tSale').classList.toggle('on', type === 'sale');
+  $('#tInq').classList.toggle('on', type === 'inquiry');
+  $('#tInq').classList.toggle('inq', type === 'inquiry');
+  $('#saleFields').style.display = type === 'sale' ? 'grid' : 'none';
+  $('#inqFields').style.display = type === 'inquiry' ? 'grid' : 'none';
+  $('#savePdfBtn').style.display = type === 'sale' ? '' : 'none';
+  updateLabels();
+}
+$('#tSale').onclick = () => setType('sale');
+$('#tInq').onclick = () => setType('inquiry');
+
+function updateLabels() {
+  const e = form.editingId && E.find(x => x.id === form.editingId);
+  $('#billNoLabel').textContent = e && e.bill_no ? 'Bill No: ' + e.bill_no : '';
+  if (form.type === 'sale') {
+    const c = calc({ type: 'sale', amount: $('#fAmount').value, discount: $('#fDiscount').value, paid: $('#fPaid').value });
+    $('#totalLine').innerHTML = `Total: ${money(c.total)}` + (c.due > 0 && c.total ? ` <span class="badge b-pending" style="font-size:12px">Due ${money(c.due)}</span>` : '');
+  } else $('#totalLine').innerHTML = '';
+}
+['#fAmount', '#fDiscount', '#fPaid'].forEach(id => $(id).addEventListener('input', updateLabels));
+
+$('#fMobile').addEventListener('input', () => {
+  const m = $('#fMobile').value.replace(/\D/g, '').slice(0, 10);
+  $('#fMobile').value = m;
+  const hint = $('#mobileHint'); hint.className = 'hint'; hint.textContent = '';
+  if (m.length !== 10) return;
+  const past = E.filter(e => e.mobile === m && e.id !== form.editingId).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  if (!past.length) { hint.textContent = 'New customer'; return; }
+  if (!$('#fName').value) $('#fName').value = past[0].name;
+  if (!$('#fRef').value) $('#fRef').value = past[0].reference || '';
+  hint.textContent = `Came before: ${past.filter(e => e.type === 'sale').length} visit(s), ${past.filter(e => e.type === 'inquiry').length} inquiry(s)`;
+});
+
+function setPreview(src, path) {
+  $('#photoPrev').style.display = src || path ? 'flex' : 'none';
+  $('#photoBtn').textContent = src || path ? '📷 Change' : '📷 Add Photo';
+  const img = $('#photoPrevImg'); img.removeAttribute('src'); img.dataset.full = path || '';
+  if (src) img.src = src;
+  else if (path) getUrls([thumbOf(path)]).then(m => { if (m[thumbOf(path)]) img.src = m[thumbOf(path)]; }).catch(() => {});
+}
+$('#photoBtn').onclick = () => $('#fPhotoInput').click();
+$('#fPhotoInput').onchange = async ev => {
+  const f = ev.target.files[0]; ev.target.value = '';
+  if (!f) return;
+  busy('Preparing photo...');
+  try {
+    form.photoBlob = await compress(f, 1280, 0.7);
+    form.thumbBlob = await compress(f, 240, 0.6);
+    form.photoRemoved = false;
+    setPreview(URL.createObjectURL(form.thumbBlob));
+  } catch (e) { toast(errMsg(e), true); } finally { unbusy(); }
+};
+$('#photoRemove').onclick = () => { form.photoBlob = form.thumbBlob = null; form.photoRemoved = true; setPreview(null); };
+$('#photoPrevImg').onclick = () => {
+  if (form.photoBlob) { $('#photoBig').src = URL.createObjectURL(form.photoBlob); $('#photoModal').style.display = 'flex'; }
+  else if ($('#photoPrevImg').dataset.full) openPhoto($('#photoPrevImg').dataset.full);
+};
+
+function resetForm() {
+  form = { type: 'sale', editingId: null, convertFrom: null, photoBlob: null, thumbBlob: null, photoRemoved: false };
+  ['#fMobile', '#fName', '#fDesc', '#fAmount', '#fDiscount', '#fPaid', '#fQuote', '#fFollow', '#fRef', '#fWork', '#fArtist'].forEach(id => $(id).value = '');
+  $('#fDate').value = today(); $('#fPayMode').value = 'Cash';
+  if (S.artists.length === 1) $('#fArtist').value = S.artists[0];
+  $('#mobileHint').textContent = ''; $('#editLabel').textContent = '';
+  setPreview(null); setType('sale');
+}
+$('#clearBtn').onclick = resetForm;
+
+let saving = false;
+async function saveEntry(pdf) {
+  if (saving) return;
+  const mobile = $('#fMobile').value.trim(), name = $('#fName').value.trim();
+  if (!/^\d{10}$/.test(mobile)) { $('#mobileHint').className = 'hint err'; $('#mobileHint').textContent = 'Enter 10 digit number'; $('#fMobile').focus(); return; }
+  if (!name) { toast('Enter name', true); $('#fName').focus(); return; }
+  if (!$('#fWork').value) { toast('Select work', true); return; }
+  if (form.type === 'sale') {
+    if (!(Number($('#fAmount').value) > 0)) { toast('Enter amount', true); $('#fAmount').focus(); return; }
+    if (S.artists.length && !$('#fArtist').value) { toast('Select artist', true); return; }
+  }
+  const data = {
+    type: form.type, date: $('#fDate').value || today(), name, mobile, reference: $('#fRef').value,
+    work: $('#fWork').value, description: $('#fDesc').value.trim(), artist: $('#fArtist').value
+  };
+  if (form.type === 'sale') Object.assign(data, { amount: Number($('#fAmount').value) || 0, discount: Number($('#fDiscount').value) || 0, paid: Number($('#fPaid').value) || 0, pay_mode: $('#fPayMode').value, quote: null, follow: null });
+  else Object.assign(data, { amount: 0, discount: 0, paid: 0, pay_mode: '', quote: $('#fQuote').value ? Number($('#fQuote').value) : null, follow: $('#fFollow').value || null });
+
+  saving = true; busy('Saving...');
+  try {
+    const existing = form.editingId && E.find(e => e.id === form.editingId);
+    const row = existing ? Object.assign({}, existing) : { id: newId(), created_at: new Date().toISOString(), bill_no: null, photo: null, photo_archived: false, reminder_done: false };
+    if (existing && data.follow !== existing.follow) row.reminder_done = false;
+    Object.assign(row, data);
+    if (row.type === 'sale' && !row.bill_no) row.bill_no = await api.nextBillNo();
+    if (form.photoBlob) {
+      busyText('Uploading photo...');
+      const path = row.id + '.jpg';
+      await api.uploadPhoto(path, form.photoBlob);
+      await api.uploadPhoto(thumbOf(path), form.thumbBlob);
+      delete urlCache[path]; delete urlCache[thumbOf(path)];
+      row.photo = path; row.photo_archived = false;
+    } else if (form.photoRemoved && row.photo) {
+      await api.deletePhotos([row.photo, thumbOf(row.photo)]).catch(() => {});
+      row.photo = null;
+    }
+    const saved = await api.saveEntry(toRow(row));
+    putLocal(saved);
+    if (form.convertFrom) {
+      const src = E.find(e => e.id === form.convertFrom);
+      if (src) { const s2 = await api.saveEntry(toRow(Object.assign({}, src, { converted_to: saved.bill_no }))); putLocal(s2); }
+    }
+    cacheSave(); setSync(true);
+    toast(saved.type === 'sale' ? `Saved ${saved.bill_no}` : 'Inquiry saved');
+    resetForm(); renderAll();
+    if (pdf && saved.type === 'sale') makePDF(saved);
+  } catch (e) { toast(errMsg(e), true); }
+  finally { saving = false; unbusy(); }
+}
+$('#saveBtn').onclick = () => saveEntry(false);
+$('#savePdfBtn').onclick = () => saveEntry(true);
+
+function loadIntoForm(e, convert) {
+  showTab('entry');
+  form = { type: convert ? 'sale' : e.type, editingId: convert ? null : e.id, convertFrom: convert ? e.id : null, photoBlob: null, thumbBlob: null, photoRemoved: false };
+  $('#fMobile').value = e.mobile; $('#fName').value = e.name; $('#fRef').value = e.reference || '';
+  $('#fWork').value = e.work || ''; $('#fDesc').value = e.description || ''; $('#fArtist').value = e.artist || '';
+  $('#fDate').value = convert ? today() : e.date;
+  $('#fAmount').value = convert ? (e.quote || '') : (e.amount || '');
+  $('#fDiscount').value = convert ? '' : (Number(e.discount) || ''); $('#fPaid').value = convert ? '' : (Number(e.paid) || '');
+  $('#fPayMode').value = e.pay_mode || 'Cash'; $('#fQuote').value = e.quote || ''; $('#fFollow').value = e.follow || '';
+  $('#mobileHint').textContent = '';
+  $('#editLabel').textContent = convert ? 'Making bill from inquiry' : 'Editing entry';
+  setPreview(null, convert ? null : e.photo);
+  setType(form.type);
+}
+
+/* ---------- Records ---------- */
+['#rSearch', '#rType', '#rFrom', '#rTo'].forEach(id => $(id).addEventListener('input', renderRecords));
+matchMedia(NARROW_Q).addEventListener('change', () => { if ($('#tab-records').classList.contains('active')) renderRecords(); });
+function filteredRecords() {
+  const q = $('#rSearch').value.trim().toLowerCase(), type = $('#rType').value, from = $('#rFrom').value, to = $('#rTo').value;
+  return E.filter(e => {
+    if (type === 'pending') { if (e.type !== 'sale' || calc(e).due <= 0) return false; }
+    else if (type && e.type !== type) return false;
+    if (from && e.date < from) return false;
+    if (to && e.date > to) return false;
+    if (q && !(e.name.toLowerCase().includes(q) || e.mobile.includes(q) || (e.bill_no || '').toLowerCase().includes(q))) return false;
+    return true;
+  }).sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.created_at).localeCompare(String(a.created_at)));
+}
+function actionsHtml(e) {
+  const sale = e.type === 'sale';
+  return `<button class="wa" title="WhatsApp" data-act="wa" data-id="${e.id}">${WA_ICON}</button>
+    ${sale ? `<button class="btn sec sm" data-act="pdf" data-id="${e.id}">PDF</button>` : ''}
+    ${!sale && !e.converted_to ? `<button class="btn sm" data-act="conv" data-id="${e.id}">→ Sale</button>` : ''}
+    <button class="btn sec sm" data-act="edit" data-id="${e.id}">Edit</button>
+    <button class="btn red sm" data-act="del" data-id="${e.id}">✕</button>`;
+}
+const statusHtml = (e, c) => `<span class="badge ${badgeCls(c.status)}">${c.status === 'Converted' ? '→ ' + esc(e.converted_to) : c.status}</span>`;
+function renderRecords() {
+  const all = filteredRecords(), LIMIT = 150, list = all.slice(0, LIMIT);
+  const box = $('#recBox');
+  if (!list.length) { box.innerHTML = '<div class="empty">No records</div>'; return; }
+  const more = all.length > LIMIT ? `<div class="more">Showing ${LIMIT} of ${all.length}. Use search or dates to find older entries.</div>` : '';
+  if (narrow()) {
+    box.innerHTML = '<div class="rlist">' + list.map(e => {
+      const c = calc(e), sale = e.type === 'sale';
+      return `<div class="rcard">${thumbHtml(e)}
+        <div><div class="nm">${esc(e.name)} <span class="badge ${sale ? 'b-sale' : 'b-inq'}">${sale ? 'Sale' : 'Inquiry'}</span></div>
+          <div class="sub">${esc(e.mobile)} · ${fmtDate(e.date)}${e.bill_no ? ' · ' + esc(e.bill_no) : ''}</div>
+          <div class="sub" style="color:var(--text)">${esc(e.work)}${e.description ? ' – ' + esc(e.description) : ''}</div>
+          <div class="sub">${[e.artist, e.reference].filter(Boolean).map(esc).join(' · ')}</div></div>
+        <div class="amt">${sale ? money(c.total) : ''}${sale || e.converted_to ? `<div style="margin-top:4px">${statusHtml(e, c)}</div>` : ''}${sale && c.due > 0 ? `<div class="sub">Due ${money(c.due)}</div>` : ''}</div>
+        <div class="acts">${actionsHtml(e)}</div></div>`;
+    }).join('') + '</div>' + more;
+  } else {
+    box.innerHTML = `<div class="tablewrap"><table><thead><tr><th></th><th>Bill No</th><th>Date</th><th>Type</th><th>Name</th><th>Mobile</th><th>Work</th><th class="hm">Artist</th><th class="hm">Ref</th><th class="num">Total</th><th class="num hm">Due</th><th>Status</th><th></th></tr></thead><tbody>` +
+      list.map(e => {
+        const c = calc(e), sale = e.type === 'sale';
+        return `<tr><td style="width:56px">${thumbHtml(e)}</td>
+          <td class="nw">${esc(e.bill_no || '-')}</td><td class="nw">${fmtDate(e.date)}</td>
+          <td><span class="badge ${sale ? 'b-sale' : 'b-inq'}">${sale ? 'Sale' : 'Inquiry'}</span></td>
+          <td>${esc(e.name)}</td><td>${esc(e.mobile)}</td>
+          <td>${esc(e.work)}${e.description ? '<br><small class="muted">' + esc(e.description) + '</small>' : ''}</td>
+          <td class="hm">${esc(e.artist || '-')}</td><td class="hm">${esc(e.reference || '-')}</td>
+          <td class="num">${sale ? money(c.total) : '-'}</td><td class="num hm">${sale ? money(c.due) : '-'}</td>
+          <td>${statusHtml(e, c)}</td><td><div class="acts">${actionsHtml(e)}</div></td></tr>`;
+      }).join('') + '</tbody></table></div>' + more;
+  }
+  fillThumbs(box);
+}
+async function handleAction(ev) {
+  const b = ev.target.closest('[data-act]'); if (!b) return;
+  const e = E.find(x => x.id === b.dataset.id); if (!e) return;
+  const a = b.dataset.act;
+  if (a === 'photo') openPhoto(e.photo);
+  if (a === 'wa') sendWA(e);
+  if (a === 'pdf') makePDF(e);
+  if (a === 'conv') loadIntoForm(e, true);
+  if (a === 'edit') loadIntoForm(e, false);
+  if (a === 'done') updateEntry(e, { reminder_done: true });
+  if (a === 'del' && confirm(`Delete entry for ${e.name}? This cannot be undone.`)) {
+    busy('Deleting...');
+    try {
+      await api.deleteEntry(e.id);
+      if (e.photo) await api.deletePhotos([e.photo, thumbOf(e.photo)]).catch(() => {});
+      E = E.filter(x => x.id !== e.id); cacheSave(); renderAll(); renderRecords(); toast('Deleted');
+    } catch (err) { toast(errMsg(err), true); } finally { unbusy(); }
+  }
+}
+$('#recBox').addEventListener('click', handleAction);
+$('#remRows').addEventListener('click', handleAction);
+
+/* ---------- PDF Bill ---------- */
+function makePDF(e) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: [80, 150] });
+  const s = S.studio, c = calc(e), W = 80;
+  let y = 12;
+  const center = (t, size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.text(t, W / 2, y, { align: 'center' }); };
+  const line = () => { doc.setDrawColor(150); doc.setLineDashPattern([1, 1], 0); doc.line(6, y, W - 6, y); y += 5; };
+  const lr = (l, r, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(bold ? 11 : 9); doc.text(l, 6, y); if (r) doc.text(r, W - 6, y, { align: 'right' }); y += bold ? 6 : 5; };
+  center(s.name, 15, true); y += 5;
+  if (s.address) { doc.setFontSize(8); doc.setFont('helvetica', 'normal'); const a = doc.splitTextToSize(s.address, W - 12); doc.text(a, W / 2, y, { align: 'center' }); y += a.length * 3.5; }
+  if (s.phone) { center('Ph: ' + s.phone, 8); y += 4; }
+  y += 1; line();
+  lr('Bill No: ' + e.bill_no, fmtDate(e.date));
+  lr('Name: ' + e.name);
+  lr('Mobile: ' + e.mobile);
+  line();
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(e.work, 6, y); doc.text(rs(e.amount), W - 6, y, { align: 'right' }); y += 5;
+  if (e.description) { doc.setFont('helvetica', 'normal'); doc.setFontSize(8); const d = doc.splitTextToSize(e.description, W - 12); doc.text(d, 6, y); y += d.length * 3.5 + 1; }
+  if (e.artist) { doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.text('Artist: ' + e.artist, 6, y); y += 5; }
+  line();
+  if (Number(e.discount)) lr('Discount', '- ' + rs(e.discount));
+  lr('TOTAL', rs(c.total), true);
+  lr('Paid (' + e.pay_mode + ')', rs(c.paid));
+  if (c.due > 0) lr('Balance Due', rs(c.due), true);
+  line(); y += 2;
+  center('Thank you for visiting!', 9, true); y += 4;
+  center('Please follow aftercare instructions.', 7.5);
+  shareFile(doc.output('blob'), `${e.bill_no} ${e.name}.pdf`);
+}
+
+/* ---------- Excel ---------- */
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const xlsxBlob = wb => new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: XLSX_MIME });
+const entryRow = e => { const c = calc(e), sale = e.type === 'sale'; return {
+  'Bill No': e.bill_no || '-', 'Date': fmtDate(e.date), 'Type': sale ? 'Sale' : 'Inquiry', 'Name': e.name, 'Mobile': e.mobile,
+  'Work': e.work, 'Description': e.description || '', 'Artist': e.artist || '', 'Reference': e.reference || '',
+  'Amount': sale ? Number(e.amount) || 0 : '', 'Discount': sale ? Number(e.discount) || 0 : '',
+  'Total': sale ? c.total : '', 'Paid': sale ? c.paid : '', 'Due': sale ? c.due : '',
+  'Payment Mode': e.pay_mode || '', 'Status': c.status, 'Price Told': e.quote ?? '', 'Remind On': fmtDate(e.follow),
+  'Photo': e.photo ? 'Yes' : e.photo_archived ? 'In backup' : '' }; };
+const ENTRY_W = [10, 12, 9, 20, 13, 11, 30, 14, 16, 10, 10, 10, 10, 10, 13, 11, 11, 12, 10];
+function summaryRows(list) {
+  const sales = list.filter(e => e.type === 'sale'), inqs = list.filter(e => e.type === 'inquiry');
+  const sum = f => sales.reduce((s, e) => s + f(e), 0);
+  const byMode = m => sales.filter(e => e.pay_mode === m).reduce((s, e) => s + calc(e).paid, 0);
+  const rows = [
+    ['SUMMARY', ''], ['Total Sales', sum(e => calc(e).total)], ['Collected', sum(e => calc(e).paid)], ['Pending', sum(e => calc(e).due)],
+    ['Cash', byMode('Cash')], ['UPI', byMode('UPI')], ['Card', byMode('Card')], ['Discount Given', sum(e => Number(e.discount) || 0)],
+    ['Customers', sales.length], ['Inquiries', inqs.length], [], ['WORK', 'Count', 'Amount']
+  ];
+  const group = key => {
+    const g = {};
+    sales.forEach(e => { const k = e[key] || '(Not set)'; g[k] = g[k] || [0, 0]; g[k][0]++; g[k][1] += calc(e).total; });
+    Object.entries(g).sort((a, b) => b[1][1] - a[1][1]).forEach(([k, v]) => rows.push([k, v[0], v[1]]));
+  };
+  group('work');
+  rows.push([], ['ARTIST', 'Jobs', 'Amount']); group('artist');
+  rows.push([], ['REFERENCE', 'Customers', 'Inquiries']);
+  const r = {};
+  list.forEach(e => { const k = e.reference || '(Not set)'; r[k] = r[k] || [0, 0]; r[k][e.type === 'sale' ? 0 : 1]++; });
+  Object.entries(r).sort((a, b) => (b[1][0] + b[1][1]) - (a[1][0] + a[1][1])).forEach(([k, v]) => rows.push([k, v[0], v[1]]));
+  return rows;
+}
+function addSheet(wb, name, ws, widths) { ws['!cols'] = widths.map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, name); }
+function renderExcelTab() {
+  $('#dayDate').value = $('#dayDate').value || today();
+  $('#monthDate').value = $('#monthDate').value || today().slice(0, 7);
+  $('#lastBackup').textContent = S.lastBackup ? 'Last backup: ' + new Date(S.lastBackup).toLocaleString('en-IN') : 'No backup yet';
+  const withPhoto = E.filter(e => e.photo).length;
+  $('#photoCount').textContent = `Photos in app: ${withPhoto} (about ${Math.round(withPhoto * 0.22)} MB of 1000 MB free space)`;
+}
+$('#dayBtn').onclick = () => {
+  const d = $('#dayDate').value || today();
+  const list = sortList(E.filter(e => e.date === d));
+  if (!list.length) { toast('No entries on this day', true); return; }
+  const wb = XLSX.utils.book_new();
+  addSheet(wb, 'Entries', XLSX.utils.json_to_sheet(list.map(entryRow)), ENTRY_W);
+  const sum = summaryRows(list); sum.unshift([S.studio.name + ' - ' + fmtDate(d)], []);
+  addSheet(wb, 'Day Summary', XLSX.utils.aoa_to_sheet(sum), [22, 12, 12]);
+  shareFile(xlsxBlob(wb), `${S.studio.name} ${fmtDate(d)}.xlsx`);
+};
+$('#monthBtn').onclick = () => {
+  const m = $('#monthDate').value || today().slice(0, 7);
+  const list = sortList(E.filter(e => String(e.date).startsWith(m)));
+  if (!list.length) { toast('No entries in this month', true); return; }
+  const wb = XLSX.utils.book_new();
+  addSheet(wb, 'All Entries', XLSX.utils.json_to_sheet(list.map(entryRow)), ENTRY_W);
+  const days = {};
+  list.forEach(e => { const k = e.date; days[k] = days[k] || { c: 0, i: 0, t: 0, p: 0, d: 0 };
+    if (e.type === 'inquiry') days[k].i++; else { const c = calc(e); days[k].c++; days[k].t += c.total; days[k].p += c.paid; days[k].d += c.due; } });
+  const dRows = [['Date', 'Customers', 'Inquiries', 'Total Sales', 'Collected', 'Pending']];
+  Object.keys(days).sort().forEach(k => dRows.push([fmtDate(k), days[k].c, days[k].i, days[k].t, days[k].p, days[k].d]));
+  const tot = i => dRows.slice(1).reduce((s, r) => s + r[i], 0);
+  dRows.push([], ['TOTAL', tot(1), tot(2), tot(3), tot(4), tot(5)]);
+  addSheet(wb, 'Daily Totals', XLSX.utils.aoa_to_sheet(dRows), [12, 11, 10, 12, 12, 12]);
+  const [yy, mm] = m.split('-');
+  const sum = summaryRows(list); sum.unshift([S.studio.name + ' - ' + mm + '-' + yy], []);
+  addSheet(wb, 'Month Summary', XLSX.utils.aoa_to_sheet(sum), [22, 12, 12]);
+  shareFile(xlsxBlob(wb), `${S.studio.name} ${mm}-${yy}.xlsx`);
+};
+
+/* ---------- Backup ---------- */
+const safeName = s => String(s).replace(/[^\w\- ]+/g, '').replace(/\s+/g, ' ').trim();
+function backupText(list, settings) {
+  const lines = [`${S.studio.name} - BACKUP`, `Saved on: ${new Date().toLocaleString('en-IN')}`, `Total entries: ${list.length}`, ''];
+  list.forEach(e => { const c = calc(e);
+    lines.push([fmtDate(e.date), e.bill_no || 'INQUIRY', e.name, e.mobile, e.work, e.description, e.artist, e.reference,
+      e.type === 'sale' ? `Total ${c.total} | Paid ${c.paid} | Due ${c.due}` : c.status, e.photo_file ? 'Photo: ' + e.photo_file : ''].filter(Boolean).join(' | ')); });
+  lines.push('', MARK, JSON.stringify({ version: 2, settings, entries: list }));
+  return lines.join('\r\n');
+}
+$('#backupBtn').onclick = async () => {
+  const from = $('#bFrom').value, to = $('#bTo').value, withPhotos = $('#bPhotos').value === '1';
+  const list = sortList(E.filter(e => (!from || e.date >= from) && (!to || e.date <= to))).map(clone);
+  if (!list.length) { toast('No entries to back up', true); return; }
+  busy('Preparing backup...');
+  try {
+    const zip = new JSZip(), used = new Set();
+    if (withPhotos) {
+      const ph = list.filter(e => e.photo);
+      for (let i = 0; i < ph.length; i++) {
+        const e = ph[i];
+        busyText(`Downloading photos ${i + 1} / ${ph.length}`);
+        let base = safeName(`${e.bill_no || 'INQ ' + fmtDate(e.date)} ${e.name}`) || e.id, name = base, n = 2;
+        while (used.has(name)) name = `${base} ${n++}`;
+        used.add(name);
+        try { zip.file(`photos/${name}.jpg`, await api.downloadPhoto(e.photo)); e.photo_file = `photos/${name}.jpg`; } catch (err) {}
+      }
+    }
+    zip.file('backup.txt', backupText(list, S));
+    busyText('Creating ZIP...');
+    const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/zip' });
+    S.lastBackup = Date.now();
+    api.saveSettings(S).catch(() => {}); cacheSave(); renderStats(); renderExcelTab();
+    unbusy();
+    shareFile(blob, `INKPOINT Backup ${fmtDate(today())}${from || to ? ` (${fmtDate(from) || 'start'} to ${fmtDate(to) || 'today'})` : ''}.zip`);
+    return;
+  } catch (e) { toast(errMsg(e), true); }
+  unbusy();
+};
+
+function convertOld(d) {
+  return {
+    settings: { studio: d.studio, artists: d.artists || [], works: d.works || [], references: d.references || [] },
+    entries: (d.entries || []).map(o => ({
+      id: String(o.id || newId()), created_at: new Date(o.createdAt || Date.now()).toISOString(), bill_no: o.billNo || null,
+      type: o.type === 'inquiry' ? 'inquiry' : 'sale', date: o.date || today(), name: o.name || '', mobile: o.mobile || '',
+      reference: o.reference || '', work: o.work || '', description: o.desc || '', artist: o.artist || '',
+      amount: Number(o.amount) || 0, discount: Number(o.discount) || 0, paid: Number(o.paid) || 0, pay_mode: o.payMode || '',
+      quote: o.quote ? Number(o.quote) : null, follow: o.follow || null, reminded_on: o.remindedOn || null,
+      reminder_done: !!o.reminderDone, converted_to: o.convertedTo || null, photo: null, photo_archived: false
+    }))
+  };
+}
+function parseBackupText(text) {
+  const i = text.indexOf(MARK); if (i < 0) throw new Error('This is not a valid backup file');
+  const d = JSON.parse(text.slice(i + MARK.length).trim());
+  if (d.version === 2) return { settings: d.settings || {}, entries: d.entries || [] };
+  if (Array.isArray(d.entries)) return convertOld(d);
+  throw new Error('This is not a valid backup file');
+}
+async function importData(data, zip) {
+  const existingBills = new Map(E.filter(e => e.bill_no).map(e => [e.bill_no, e.id]));
+  const rows = [];
+  for (let i = 0; i < data.entries.length; i++) {
+    const e = Object.assign({}, data.entries[i]);
+    if (e.bill_no && existingBills.has(e.bill_no) && existingBills.get(e.bill_no) !== e.id) e.bill_no = e.bill_no + '-OLD';
+    if (zip && e.photo_file && zip.file(e.photo_file)) {
+      busyText(`Uploading photos ${i + 1} / ${data.entries.length}`);
+      const blob = await zip.file(e.photo_file).async('blob');
+      const path = e.id + '.jpg';
+      await api.uploadPhoto(path, new Blob([blob], { type: 'image/jpeg' }));
+      await api.uploadPhoto(thumbOf(path), await compress(blob, 240, 0.6));
+      delete urlCache[path]; delete urlCache[thumbOf(path)];
+      e.photo = path; e.photo_archived = false;
+    }
+    rows.push(toRow(e));
+  }
+  busyText('Saving entries...');
+  await api.saveEntries(rows);
+  await api.syncBillSeq();
+  const s = data.settings || {};
+  ['artists', 'works', 'references'].forEach(k => (s[k] || []).forEach(v => { if (!S[k].some(x => x.toLowerCase() === String(v).toLowerCase())) S[k].push(v); }));
+  if (s.studio && !S.studio.address && !S.studio.phone) S.studio = Object.assign({}, S.studio, s.studio);
+  await api.saveSettings(S);
+  await refresh(true);
+  return rows.length;
+}
+$('#restoreBtn').onclick = () => $('#restoreFile').click();
+$('#restoreFile').onchange = async ev => {
+  const f = ev.target.files[0]; ev.target.value = '';
+  if (!f) return;
+  busy('Reading backup...');
+  try {
+    let zip = null, text;
+    if (/\.zip$/i.test(f.name) || f.type.includes('zip')) {
+      zip = await JSZip.loadAsync(f);
+      const t = zip.file('backup.txt'); if (!t) throw new Error('backup.txt not found in ZIP');
+      text = await t.async('string');
+    } else text = await f.text();
+    const data = parseBackupText(text);
+    unbusy();
+    if (!confirm(`Restore ${data.entries.length} entries from this backup?\n\nExisting entries are kept. Same entries get updated.`)) return;
+    busy('Restoring...');
+    const n = await importData(data, zip);
+    toast(`Restored ${n} entries`);
+  } catch (e) { toast(errMsg(e), true); }
+  unbusy();
+};
+
+async function checkOldData(force) {
+  let d;
+  try { d = JSON.parse(localStorage.getItem(OLD_KEY)); } catch (e) { return; }
+  if (!d || !Array.isArray(d.entries) || !d.entries.length) return;
+  $('#oldDataBtn').style.display = '';
+  if (!force && localStorage.getItem('inkpoint_old_asked')) return;
+  localStorage.setItem('inkpoint_old_asked', '1');
+  if (!confirm(`Found ${d.entries.length} entries from the old offline app on this device.\n\nUpload them to the online system now?`)) return;
+  busy('Uploading old data...');
+  try { const n = await importData(convertOld(d), null); localStorage.setItem('inkpoint_old_imported', '1'); toast(`Uploaded ${n} old entries`); }
+  catch (e) { toast(errMsg(e), true); }
+  unbusy();
+}
+$('#oldDataBtn').onclick = () => checkOldData(true);
+
+$('#freeBtn').onclick = async () => {
+  const d = $('#freeDate').value;
+  if (!d) { toast('Select a date', true); return; }
+  const list = E.filter(e => e.photo && e.date < d);
+  if (!list.length) { toast('No photos before this date', true); return; }
+  if (!confirm(`Delete ${list.length} photos of entries before ${fmtDate(d)} from the app?\n\nMake sure you saved a Backup WITH PHOTOS for these dates first. Entries stay, only photos are removed.`)) return;
+  busy('Deleting photos...');
+  try {
+    await api.deletePhotos(list.flatMap(e => [e.photo, thumbOf(e.photo)]));
+    const rows = list.map(e => toRow(Object.assign({}, e, { photo: null, photo_archived: true })));
+    await api.saveEntries(rows);
+    rows.forEach(putLocal); cacheSave(); renderAll(); renderExcelTab();
+    toast(`Deleted ${list.length} photos`);
+  } catch (e) { toast(errMsg(e), true); }
+  unbusy();
+};
+
+/* ---------- Settings ---------- */
+function renderSettings() {
+  $('#sName').value = S.studio.name; $('#sAddr').value = S.studio.address; $('#sPhone').value = S.studio.phone;
+  ['artists', 'works', 'references'].forEach(k => {
+    $('#list-' + k).innerHTML = S[k].length ? S[k].map((x, i) => `<span class="chip">${esc(x)}<button data-rm="${k}" data-i="${i}">✕</button></span>`).join('') : '<span class="muted">None yet</span>';
+  });
+}
+async function saveSettingsNow(msg) {
+  busy('Saving...');
+  try { await api.saveSettings(S); cacheSave(); renderSettings(); refreshSelects(); if (msg) toast(msg); return true; }
+  catch (e) { toast(errMsg(e), true); return false; } finally { unbusy(); }
+}
+$('#saveStudio').onclick = () => {
+  S.studio = { name: $('#sName').value.trim() || 'INKPOINT TATTOO', address: $('#sAddr').value.trim(), phone: $('#sPhone').value.trim() };
+  saveSettingsNow('Saved');
+};
+$$('[data-add]').forEach(b => {
+  const k = b.dataset.add, inp = $('#new-' + k);
+  b.onclick = () => {
+    const v = inp.value.trim(); if (!v) return;
+    if (S[k].some(x => x.toLowerCase() === v.toLowerCase())) { toast('Already added', true); return; }
+    S[k].push(v); inp.value = ''; saveSettingsNow();
+  };
+  inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') b.click(); });
+});
+$('#tab-settings').addEventListener('click', ev => {
+  const b = ev.target; if (!b.dataset.rm) return;
+  if (!confirm(`Remove "${S[b.dataset.rm][b.dataset.i]}"?`)) return;
+  S[b.dataset.rm].splice(b.dataset.i, 1); saveSettingsNow();
+});
+$('#pwBtn').onclick = async () => {
+  const a = $('#pw1').value, b = $('#pw2').value;
+  if (a.length < 6) { toast('Password must be at least 6 characters', true); return; }
+  if (a !== b) { toast('Passwords do not match', true); return; }
+  busy('Changing password...');
+  try { await api.changePassword(a); $('#pw1').value = $('#pw2').value = ''; toast('Password changed'); }
+  catch (e) { toast(errMsg(e), true); } finally { unbusy(); }
+};
+$('#logoutBtn').onclick = async () => {
+  if (!confirm('Logout from this device?')) return;
+  try { await api.signOut(); } catch (e) {}
+  localStorage.removeItem(CACHE_KEY);
+  location.reload();
+};
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+boot();
