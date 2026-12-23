@@ -125,6 +125,14 @@ th{font-size:12px;color:var(--muted);font-weight:600}
   nav{gap:2px}
   nav button{font-size:13px;padding:9px 2px}
 }
+.stats5{grid-template-columns:repeat(5,1fr)}
+.strip{display:flex;gap:8px;overflow-x:auto;padding:14px 2px 6px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.strip button{flex:0 0 auto;min-width:74px;background:#0f0f10;border:1px solid var(--line);border-radius:12px;padding:8px 10px;color:var(--text);text-align:center;cursor:pointer;scroll-snap-align:start;font-family:inherit}
+.strip .w{font-size:11px;color:var(--muted);display:block}
+.strip .dd{font-size:17px;font-weight:700;display:block;margin:2px 0}
+.strip .amt{font-size:11px;color:var(--accent);display:block;min-height:14px}
+.strip button.on{background:var(--accent);border-color:var(--accent);color:#000}
+.strip button.on .w,.strip button.on .amt{color:#000}
 .quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
 .day{border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:#141416}
 .day summary{list-style:none;cursor:pointer;padding:12px 14px;display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center}
@@ -137,6 +145,7 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 .day .it{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:13px}
 .day .it:last-child{border-bottom:none}
 .qrcard{border-color:#7b5cc4}.qrcard h2{color:#c9a7ff}
+@media (max-width:1000px){.stats5{grid-template-columns:repeat(2,1fr)}.stats5 .stat:last-child{grid-column:span 2}}
 </style>
 </head>
 <body>
@@ -244,12 +253,36 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 
 <section class="tab" id="tab-records">
   <div class="card">
-    <div class="grid g4">
-      <div><label>Search (name / mobile / bill no.)</label><input id="rSearch" placeholder="Type to search..."></div>
-      <div><label>Show</label><select id="rType"><option value="">All</option><option value="sale">Sales</option><option value="inquiry">Inquiries</option><option value="pending">Payment Pending</option><option value="qr">From QR</option></select></div>
-      <div><label>From</label><input type="date" id="rFrom"></div>
-      <div><label>To</label><input type="date" id="rTo"></div>
+    <div class="row">
+      <h2 style="margin:0" id="dTitle">Today</h2>
+      <div class="right row" style="gap:6px">
+        <button class="btn sec sm" id="dPrev" title="Previous day">◀</button>
+        <button class="btn sec sm" id="dToday">Today</button>
+        <button class="btn sec sm" id="dNext" title="Next day">▶</button>
+        <button class="btn sec sm" id="dCal" title="Pick a date">📅</button>
+        <input type="date" id="dPick" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none">
+      </div>
     </div>
+    <div class="strip" id="dStrip"></div>
+    <div class="stats stats5" id="dStats" style="margin:12px 0 0">
+      <div class="stat"><div class="k">Sales</div><div class="v" id="dSales">₹0</div></div>
+      <div class="stat"><div class="k">Collected</div><div class="v" id="dPaid">₹0</div></div>
+      <div class="stat"><div class="k">Pending</div><div class="v" id="dDue">₹0</div></div>
+      <div class="stat"><div class="k">Customers</div><div class="v" id="dCust">0</div></div>
+      <div class="stat"><div class="k">Inquiries</div><div class="v" id="dInq">0</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="grid g2">
+      <div><label>Search (name / mobile / bill no.) – searches all dates</label><input id="rSearch" placeholder="Type to search..."></div>
+      <div><label>Show</label><select id="rType"><option value="">All</option><option value="sale">Sales</option><option value="inquiry">Inquiries</option><option value="pending">Payment Pending</option><option value="qr">From QR</option></select></div>
+    </div>
+    <details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Custom date range</summary>
+      <div class="grid g2" style="margin-top:10px">
+        <div><label>From</label><input type="date" id="rFrom"></div>
+        <div><label>To</label><input type="date" id="rTo"></div>
+      </div>
+    </details>
   </div>
   <div class="card" id="recBox"></div>
 </section>

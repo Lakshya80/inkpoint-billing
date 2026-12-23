@@ -216,7 +216,7 @@ $$('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 function showTab(name) {
   $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === name));
   $$('.tab').forEach(x => x.classList.toggle('active', x.id === 'tab-' + name));
-  $('#topStats').style.display = name === 'sales' ? 'none' : '';
+  $('#topStats').style.display = name === 'sales' || name === 'records' ? 'none' : '';
   if (name === 'records') renderRecords();
   if (name === 'settings') renderSettings();
   if (name === 'excel') renderExcelTab();
@@ -436,10 +436,50 @@ function loadIntoForm(e, convert) {
 }
 
 /* ---------- Records ---------- */
-['#rSearch', '#rType', '#rFrom', '#rTo'].forEach(id => $(id).addEventListener('input', renderRecords));
+['#rSearch', '#rType'].forEach(id => $(id).addEventListener('input', renderRecords));
+['#rFrom', '#rTo'].forEach(id => $(id).addEventListener('input', () => {
+  const f = $('#rFrom').value, t = $('#rTo').value;
+  recDay = f && f === t ? f : f || t ? 'range' : 'all';
+  renderRecords();
+}));
+let recDay = null;
+const isoOf = dt => { const p = n => String(n).padStart(2, '0'); return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`; };
+const shiftDay = (d, n) => { const dt = new Date(d + 'T00:00:00'); dt.setDate(dt.getDate() + n); return isoOf(dt); };
+function selectDay(d) {
+  recDay = d;
+  $('#rFrom').value = d === 'all' ? '' : d; $('#rTo').value = d === 'all' ? '' : d;
+  renderRecords(true);
+}
+$('#dToday').onclick = () => selectDay(today());
+$('#dPrev').onclick = () => selectDay(shiftDay(/^\d{4}/.test(recDay) ? recDay : today(), -1));
+$('#dNext').onclick = () => { const n = shiftDay(/^\d{4}/.test(recDay) ? recDay : today(), 1); if (n <= today()) selectDay(n); };
+$('#dCal').onclick = () => { const i = $('#dPick'); i.value = /^\d{4}/.test(recDay) ? recDay : today(); i.max = today(); try { i.showPicker(); } catch (e) { i.focus(); i.click(); } };
+$('#dPick').addEventListener('change', () => { if ($('#dPick').value) selectDay($('#dPick').value); });
+$('#dStrip').addEventListener('click', ev => { const b = ev.target.closest('[data-day]'); if (b) selectDay(b.dataset.day); });
+function renderDayPanel(scroll) {
+  const t = today(), byDay = {};
+  E.forEach(e => { if (e.type === 'sale') byDay[e.date] = (byDay[e.date] || 0) + calc(e).total; });
+  const first = E.reduce((m, e) => e.date < m ? e.date : m, t);
+  const limit = shiftDay(t, -365), start = first < limit ? limit : first;
+  const days = []; for (let d = t; d >= start; d = shiftDay(d, -1)) days.push(d);
+  if (days.length < 14) for (let d = shiftDay(days[days.length - 1], -1); days.length < 14; d = shiftDay(d, -1)) days.push(d);
+  const short = n => n >= 1000 ? '₹' + (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k' : '₹' + Math.round(n);
+  $('#dStrip').innerHTML = `<button data-day="all" class="${recDay === 'all' ? 'on' : ''}"><span class="w">ALL</span><span class="dd">∞</span><span class="amt">dates</span></button>` +
+    days.map(d => { const dt = new Date(d + 'T00:00:00');
+      return `<button data-day="${d}" class="${recDay === d ? 'on' : ''}"><span class="w">${d === t ? 'TODAY' : dt.toLocaleDateString('en-IN', { weekday: 'short' }).toUpperCase()}</span><span class="dd">${dt.getDate()} ${dt.toLocaleDateString('en-IN', { month: 'short' })}</span><span class="amt">${byDay[d] ? short(byDay[d]) : ''}</span></button>`; }).join('');
+  const from = $('#rFrom').value, to = $('#rTo').value;
+  const inRange = E.filter(e => (!from || e.date >= from) && (!to || e.date <= to));
+  const sales = inRange.filter(e => e.type === 'sale'), sum = f => sales.reduce((s, e) => s + f(calc(e)), 0);
+  $('#dSales').textContent = money(sum(c => c.total)); $('#dPaid').textContent = money(sum(c => c.paid)); $('#dDue').textContent = money(sum(c => c.due));
+  $('#dCust').textContent = sales.length; $('#dInq').textContent = inRange.filter(e => e.type === 'inquiry').length;
+  $('#dTitle').textContent = recDay === 'all' ? 'All Dates' : recDay === 'range' ? `${fmtDate(from) || 'Start'} to ${fmtDate(to) || 'Today'}`
+    : (recDay === t ? 'Today · ' : '') + new Date(recDay + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
+  $('#dNext').disabled = !/^\d{4}/.test(recDay) || recDay >= t;
+  if (scroll) { const on = $('#dStrip .on'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }
+}
 matchMedia(NARROW_Q).addEventListener('change', () => { if ($('#tab-records').classList.contains('active')) renderRecords(); });
 function filteredRecords() {
-  const q = $('#rSearch').value.trim().toLowerCase(), type = $('#rType').value, from = $('#rFrom').value, to = $('#rTo').value;
+  const q = $('#rSearch').value.trim().toLowerCase(), type = $('#rType').value, from = q ? '' : $('#rFrom').value, to = q ? '' : $('#rTo').value;
   return E.filter(e => {
     if (type === 'pending') { if (e.type !== 'sale' || calc(e).due <= 0) return false; }
     else if (type === 'qr') { if (e.source !== 'qr') return false; }
@@ -459,10 +499,12 @@ function actionsHtml(e) {
     <button class="btn red sm" data-act="del" data-id="${e.id}">✕</button>`;
 }
 const statusHtml = (e, c) => `<span class="badge ${badgeCls(c.status)}">${c.status === 'Converted' ? '→ ' + esc(e.converted_to) : c.status}</span>`;
-function renderRecords() {
+function renderRecords(scroll) {
+  if (recDay === null) { recDay = today(); $('#rFrom').value = $('#rTo').value = recDay; scroll = true; }
+  renderDayPanel(scroll === true);
   const all = filteredRecords(), LIMIT = 150, list = all.slice(0, LIMIT);
   const box = $('#recBox');
-  if (!list.length) { box.innerHTML = '<div class="empty">No records</div>'; return; }
+  if (!list.length) { box.innerHTML = `<div class="empty">${$('#rSearch').value.trim() ? 'No match found' : 'No entries on this day'}</div>`; return; }
   const more = all.length > LIMIT ? `<div class="more">Showing ${LIMIT} of ${all.length}. Use search or dates to find older entries.</div>` : '';
   if (narrow()) {
     box.innerHTML = '<div class="rlist">' + list.map(e => {

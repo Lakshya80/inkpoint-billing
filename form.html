@@ -39,27 +39,27 @@ input:focus,select:focus{outline:none;border-color:var(--accent)}
 </head>
 <body>
 <div class="wrap">
-  <div class="brand"><h1 id="studio">INKPOINT <span>TATTOO</span></h1><p>Welcome! Please fill your details · अपनी जानकारी भरें</p></div>
+  <div class="brand"><h1 id="studio">INKPOINT <span>TATTOO</span></h1><p>Welcome! Please fill in your details</p></div>
 
   <div class="card" id="formCard">
     <form id="f" novalidate>
       <div class="field">
-        <label for="name">Your Name <small>/ आपका नाम</small></label>
+        <label for="name">Your Name</label>
         <input id="name" autocomplete="name" autocapitalize="words" maxlength="60" placeholder="Full name">
       </div>
       <div class="field">
-        <label for="mobile">Mobile Number <small>/ मोबाइल नंबर</small></label>
+        <label for="mobile">Mobile Number</label>
         <div class="phone"><span>+91</span><input id="mobile" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="10 digit number"></div>
       </div>
       <div class="field">
-        <label>Interested In <small>/ किसके लिए आए हैं</small></label>
+        <label>Interested In</label>
         <div class="chips" id="works"></div>
       </div>
       <div class="field">
-        <label for="ref">How did you hear about us? <small>/ हमारे बारे में कहाँ से पता चला</small></label>
-        <select id="ref"><option value="">-- Select / चुनें --</option></select>
+        <label for="ref">How did you hear about us?</label>
+        <select id="ref"><option value="">-- Select --</option></select>
       </div>
-      <button class="btn" id="submit" type="submit">Submit / जमा करें</button>
+      <button class="btn" id="submit" type="submit">Submit</button>
       <div class="err" id="err"></div>
     </form>
     <p class="note">By submitting, you agree that INKPOINT TATTOO may contact you on call or WhatsApp about your inquiry.</p>
@@ -67,7 +67,7 @@ input:focus,select:focus{outline:none;border-color:var(--accent)}
 
   <div class="card done" id="doneCard" style="display:none">
     <div class="tick">✓</div>
-    <h2>Thank you! <br>धन्यवाद!</h2>
+    <h2>Thank you!</h2>
     <p>Your details have been shared with our artist.<br>They will talk to you shortly.</p>
   </div>
 </div>
@@ -86,7 +86,7 @@ const sb = window.__MOCK_SB__ || supabase.createClient(cfg.url, cfg.key, { auth:
 function render() {
   $('#works').innerHTML = works.map(w => `<button type="button" class="${w === chosen ? 'on' : ''}" data-w="${esc(w)}">${esc(w)}</button>`).join('');
   const v = $('#ref').value;
-  $('#ref').innerHTML = '<option value="">-- Select / चुनें --</option>' + refs.map(r => `<option>${esc(r)}</option>`).join('');
+  $('#ref').innerHTML = '<option value="">-- Select --</option>' + refs.map(r => `<option>${esc(r)}</option>`).join('');
   $('#ref').value = v;
 }
 document.addEventListener('input', () => { $('#err').textContent = ''; });
@@ -98,7 +98,7 @@ $('#f').addEventListener('submit', async ev => {
   ev.preventDefault();
   const name = $('#name').value.trim().replace(/\s+/g, ' '), mobile = $('#mobile').value;
   $('#err').textContent = '';
-  if (name.length < 2) { $('#err').textContent = 'Please enter your name / नाम लिखें'; $('#name').focus(); return; }
+  if (name.length < 2) { $('#err').textContent = 'Please enter your name'; $('#name').focus(); return; }
   if (!/^[6-9]\d{9}$/.test(mobile)) { $('#err').textContent = 'Please enter a valid 10 digit mobile number'; $('#mobile').focus(); return; }
   if (!chosen) { $('#err').textContent = 'Please choose Tattoo / Piercing / Studs'; return; }
   $('#submit').disabled = true; $('#submit').textContent = 'Sending...';
@@ -109,7 +109,7 @@ $('#f').addEventListener('submit', async ev => {
   } catch (e) {
     const m = (e && e.message) || '';
     $('#err').textContent = /fetch|network|load failed/i.test(m) || !navigator.onLine ? 'No internet. Please try again.' : /limit/.test(m) ? 'Please tell your details at the counter.' : 'Could not submit. Please tell your details at the counter.';
-  } finally { $('#submit').disabled = false; $('#submit').textContent = 'Submit / जमा करें'; }
+  } finally { $('#submit').disabled = false; $('#submit').textContent = 'Submit'; }
 });
 
 render();
