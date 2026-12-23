@@ -1,8 +1,8 @@
-const CACHE = 'inkpoint-online-v2';
+const CACHE = 'inkpoint-online-v4';
 const FILES = [
   './', './index.html', './app.js', './config.js', './manifest.json',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png',
-  './lib/supabase.js', './lib/xlsx.full.min.js', './lib/jspdf.umd.min.js', './lib/jszip.min.js'
+  './supabase.js', './xlsx.full.min.js', './jspdf.umd.min.js', './jszip.min.js'
 ];
 
 self.addEventListener('install', e => {

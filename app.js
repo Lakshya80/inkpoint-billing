@@ -15,7 +15,7 @@ const WA_ICON = '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 
 const MARK = '===== BACKUP DATA (do not edit below this line) =====';
 const CACHE_KEY = 'inkpoint_online_cache';
 const OLD_KEY = 'inkpoint_billing';
-const COLS = ['id', 'created_at', 'bill_no', 'type', 'date', 'name', 'mobile', 'reference', 'work', 'description', 'artist', 'amount', 'discount', 'paid', 'pay_mode', 'quote', 'follow', 'reminded_on', 'reminder_done', 'converted_to', 'photo', 'photo_archived'];
+const COLS = ['id', 'created_at', 'bill_no', 'type', 'date', 'name', 'mobile', 'reference', 'work', 'description', 'artist', 'amount', 'discount', 'paid', 'pay_mode', 'quote', 'follow', 'reminded_on', 'reminder_done', 'converted_to', 'photo', 'photo_archived', 'source'];
 const DEFAULT_SETTINGS = {
   studio: { name: 'INKPOINT TATTOO', address: '', phone: '' },
   artists: [], works: ['Tattoo', 'Piercing', 'Studs'],
@@ -189,8 +189,11 @@ async function refresh(silent) {
   if (!silent) busy('Loading...');
   try {
     const [s, e] = await Promise.all([api.loadSettings(), api.loadEntries()]);
+    const before = JSON.stringify([S, E]);
     if (s) S = Object.assign(clone(DEFAULT_SETTINGS), s); else await api.saveSettings(S);
-    E = e; lastRefresh = Date.now(); cacheSave(); setSync(true); renderAll();
+    const changed = JSON.stringify([S, e]) !== before;
+    E = e; lastRefresh = Date.now(); cacheSave(); setSync(true);
+    if (changed || !silent) renderAll();
   } catch (err) { setSync(false); if (!silent) toast(errMsg(err), true); }
   finally { if (!silent) unbusy(); }
 }
@@ -198,9 +201,11 @@ $('#refreshBtn').onclick = () => refresh(false);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user && Date.now() - lastRefresh > 30000) refresh(true); });
 addEventListener('online', () => user && refresh(true));
 addEventListener('offline', () => setSync(false));
+setInterval(() => { if (user && document.visibilityState === 'visible' && !saving && !busyCount) refresh(true); }, 60000);
 
 function renderAll() {
-  refreshSelects(); renderStats(); renderReminders(); updateLabels();
+  refreshSelects(); renderStats(); renderReminders(); renderQR(); updateLabels();
+  if ($('#tab-sales').classList.contains('active')) renderSales();
   if ($('#tab-records').classList.contains('active')) renderRecords();
   if ($('#tab-settings').classList.contains('active')) renderSettings();
   if ($('#tab-excel').classList.contains('active')) renderExcelTab();
@@ -211,10 +216,12 @@ $$('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 function showTab(name) {
   $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === name));
   $$('.tab').forEach(x => x.classList.toggle('active', x.id === 'tab-' + name));
+  $('#topStats').style.display = name === 'sales' ? 'none' : '';
   if (name === 'records') renderRecords();
   if (name === 'settings') renderSettings();
   if (name === 'excel') renderExcelTab();
-  if (name === 'entry') renderReminders();
+  if (name === 'sales') renderSales();
+  if (name === 'entry') { renderReminders(); renderQR(); }
   scrollTo(0, 0);
 }
 
@@ -240,6 +247,21 @@ function renderReminders() {
       <button class="wa" title="WhatsApp" data-act="wa" data-id="${e.id}">${WA_ICON}</button>
       <button class="btn sm" data-act="conv" data-id="${e.id}">→ Sale</button>
       <button class="btn sec sm" data-act="done" data-id="${e.id}">Done</button></div></td></tr>`).join('');
+}
+
+function renderQR() {
+  const t = today();
+  const list = E.filter(e => e.source === 'qr' && e.type === 'inquiry' && e.date === t && !e.converted_to)
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  $('#qrCard').style.display = list.length ? 'block' : 'none';
+  $('#qrRows').innerHTML = list.map(e => `<tr class="remrow">
+    <td><b>${esc(e.name)}</b><br><small class="muted">${esc(e.mobile)}</small></td>
+    <td>${esc(e.work || '-')}<br><small class="muted">${esc(e.reference || '')}</small></td>
+    <td class="muted">${new Date(e.created_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</td>
+    <td><div class="acts" style="justify-content:flex-end">
+      <button class="wa" title="WhatsApp" data-act="wa" data-id="${e.id}">${WA_ICON}</button>
+      <button class="btn sm" data-act="conv" data-id="${e.id}">→ Sale</button>
+      <button class="btn sec sm" data-act="edit" data-id="${e.id}">Edit</button></div></td></tr>`).join('');
 }
 
 /* ---------- WhatsApp ---------- */
@@ -298,7 +320,9 @@ function updateLabels() {
 ['#fAmount', '#fDiscount', '#fPaid'].forEach(id => $(id).addEventListener('input', updateLabels));
 
 $('#fMobile').addEventListener('input', () => {
-  const m = $('#fMobile').value.replace(/\D/g, '').slice(0, 10);
+  let m = $('#fMobile').value.replace(/\D/g, '');
+  if (m.length > 10 && m.startsWith('91')) m = m.slice(2); else if (m.length > 10 && m.startsWith('0')) m = m.slice(1);
+  m = m.slice(0, 10);
   $('#fMobile').value = m;
   const hint = $('#mobileHint'); hint.className = 'hint'; hint.textContent = '';
   if (m.length !== 10) return;
@@ -418,6 +442,7 @@ function filteredRecords() {
   const q = $('#rSearch').value.trim().toLowerCase(), type = $('#rType').value, from = $('#rFrom').value, to = $('#rTo').value;
   return E.filter(e => {
     if (type === 'pending') { if (e.type !== 'sale' || calc(e).due <= 0) return false; }
+    else if (type === 'qr') { if (e.source !== 'qr') return false; }
     else if (type && e.type !== type) return false;
     if (from && e.date < from) return false;
     if (to && e.date > to) return false;
@@ -443,7 +468,7 @@ function renderRecords() {
     box.innerHTML = '<div class="rlist">' + list.map(e => {
       const c = calc(e), sale = e.type === 'sale';
       return `<div class="rcard">${thumbHtml(e)}
-        <div><div class="nm">${esc(e.name)} <span class="badge ${sale ? 'b-sale' : 'b-inq'}">${sale ? 'Sale' : 'Inquiry'}</span></div>
+        <div><div class="nm">${esc(e.name)} <span class="badge ${sale ? 'b-sale' : 'b-inq'}">${sale ? 'Sale' : 'Inquiry'}</span>${e.source === 'qr' ? '<span class="badge b-qr">QR</span>' : ''}</div>
           <div class="sub">${esc(e.mobile)} · ${fmtDate(e.date)}${e.bill_no ? ' · ' + esc(e.bill_no) : ''}</div>
           <div class="sub" style="color:var(--text)">${esc(e.work)}${e.description ? ' – ' + esc(e.description) : ''}</div>
           <div class="sub">${[e.artist, e.reference].filter(Boolean).map(esc).join(' · ')}</div></div>
@@ -456,7 +481,7 @@ function renderRecords() {
         const c = calc(e), sale = e.type === 'sale';
         return `<tr><td style="width:56px">${thumbHtml(e)}</td>
           <td class="nw">${esc(e.bill_no || '-')}</td><td class="nw">${fmtDate(e.date)}</td>
-          <td><span class="badge ${sale ? 'b-sale' : 'b-inq'}">${sale ? 'Sale' : 'Inquiry'}</span></td>
+          <td class="nw"><span class="badge ${sale ? 'b-sale' : 'b-inq'}">${sale ? 'Sale' : 'Inquiry'}</span>${e.source === 'qr' ? '<span class="badge b-qr">QR</span>' : ''}</td>
           <td>${esc(e.name)}</td><td>${esc(e.mobile)}</td>
           <td>${esc(e.work)}${e.description ? '<br><small class="muted">' + esc(e.description) + '</small>' : ''}</td>
           <td class="hm">${esc(e.artist || '-')}</td><td class="hm">${esc(e.reference || '-')}</td>
@@ -487,6 +512,7 @@ async function handleAction(ev) {
 }
 $('#recBox').addEventListener('click', handleAction);
 $('#remRows').addEventListener('click', handleAction);
+$('#qrRows').addEventListener('click', handleAction);
 
 /* ---------- PDF Bill ---------- */
 function makePDF(e) {
@@ -528,8 +554,8 @@ const entryRow = e => { const c = calc(e), sale = e.type === 'sale'; return {
   'Amount': sale ? Number(e.amount) || 0 : '', 'Discount': sale ? Number(e.discount) || 0 : '',
   'Total': sale ? c.total : '', 'Paid': sale ? c.paid : '', 'Due': sale ? c.due : '',
   'Payment Mode': e.pay_mode || '', 'Status': c.status, 'Price Told': e.quote ?? '', 'Remind On': fmtDate(e.follow),
-  'Photo': e.photo ? 'Yes' : e.photo_archived ? 'In backup' : '' }; };
-const ENTRY_W = [10, 12, 9, 20, 13, 11, 30, 14, 16, 10, 10, 10, 10, 10, 13, 11, 11, 12, 10];
+  'Photo': e.photo ? 'Yes' : e.photo_archived ? 'In backup' : '', 'Source': e.source === 'qr' ? 'QR form' : '' }; };
+const ENTRY_W = [10, 12, 9, 20, 13, 11, 30, 14, 16, 10, 10, 10, 10, 10, 13, 11, 11, 12, 10, 10];
 function summaryRows(list) {
   const sales = list.filter(e => e.type === 'sale'), inqs = list.filter(e => e.type === 'inquiry');
   const sum = f => sales.reduce((s, e) => s + f(e), 0);
@@ -589,6 +615,61 @@ $('#monthBtn').onclick = () => {
   addSheet(wb, 'Month Summary', XLSX.utils.aoa_to_sheet(sum), [22, 12, 12]);
   shareFile(xlsxBlob(wb), `${S.studio.name} ${mm}-${yy}.xlsx`);
 };
+
+/* ---------- Sales (artist-wise) ---------- */
+function setSalesRange(r) {
+  const t = today(), [y, m] = t.split('-').map(Number), pad = n => String(n).padStart(2, '0');
+  let f = '', to = '';
+  if (r === 'today') f = to = t;
+  if (r === 'yesterday') { const d = new Date(t + 'T00:00:00'); d.setDate(d.getDate() - 1); f = to = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+  if (r === 'month') { f = `${y}-${pad(m)}-01`; to = t; }
+  if (r === 'lastmonth') { const ly = m === 1 ? y - 1 : y, lm = m === 1 ? 12 : m - 1; f = `${ly}-${pad(lm)}-01`; to = `${ly}-${pad(lm)}-${pad(new Date(ly, lm, 0).getDate())}`; }
+  $('#aFrom').value = f; $('#aTo').value = to;
+  renderSales();
+}
+$$('[data-r]').forEach(b => b.onclick = () => setSalesRange(b.dataset.r));
+['#aArtist', '#aFrom', '#aTo'].forEach(id => $(id).addEventListener('input', renderSales));
+let salesInit = false;
+function renderSales() {
+  if (!salesInit) { salesInit = true; setSalesRange('month'); return; }
+  const sel = $('#aArtist'), cur = sel.value;
+  const names = [...new Set([...S.artists, ...E.filter(e => e.type === 'sale' && e.artist).map(e => e.artist)])];
+  sel.innerHTML = '<option value="">All Artists</option>' + names.map(a => `<option>${esc(a)}</option>`).join('');
+  sel.value = names.includes(cur) ? cur : '';
+  const artist = sel.value, from = $('#aFrom').value, to = $('#aTo').value;
+  const list = E.filter(e => e.type === 'sale' && (!artist || e.artist === artist) && (!from || e.date >= from) && (!to || e.date <= to));
+  const sum = (l, f) => l.reduce((s, e) => s + f(calc(e)), 0);
+  $('#aTotal').textContent = money(sum(list, c => c.total));
+  $('#aPaid').textContent = money(sum(list, c => c.paid));
+  $('#aJobs').textContent = list.length;
+  $('#aDue').textContent = money(sum(list, c => c.due));
+
+  $('#aArtistCard').style.display = artist ? 'none' : 'block';
+  if (!artist) {
+    const g = {};
+    list.forEach(e => { const k = e.artist || '(Not set)'; g[k] = g[k] || []; g[k].push(e); });
+    const rows = Object.entries(g).sort((a, b) => sum(b[1], c => c.total) - sum(a[1], c => c.total));
+    $('#aArtistRows').innerHTML = rows.length ? rows.map(([k, l]) => `<tr data-artist="${esc(k)}" style="cursor:pointer">
+      <td><b>${esc(k)}</b></td><td class="num">${l.length}</td><td class="num">${money(sum(l, c => c.total))}</td><td class="num">${money(sum(l, c => c.paid))}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No sales in this period</td></tr>';
+  }
+
+  const label = from && to && from === to ? fmtDate(from) : from || to ? `${fmtDate(from) || 'Start'} to ${fmtDate(to) || 'Today'}` : 'All Time';
+  $('#aDaysTitle').textContent = `Day by Day · ${artist || 'All Artists'} · ${label}`;
+  const days = {};
+  list.forEach(e => { (days[e.date] = days[e.date] || []).push(e); });
+  const keys = Object.keys(days).sort().reverse();
+  $('#aDays').innerHTML = keys.length ? keys.map(k => {
+    const l = days[k].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const wd = new Date(k + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short' });
+    return `<details class="day"><summary><span class="d">${fmtDate(k)} <span class="j">${wd}</span></span>
+      <span class="j">${l.length} job${l.length > 1 ? 's' : ''}</span><span class="t">${money(sum(l, c => c.total))}</span></summary>
+      <div class="items">${l.map(e => { const c = calc(e); return `<div class="it"><span><b>${esc(e.bill_no || '')}</b> ${esc(e.name)} · ${esc(e.work)}${e.description ? ' – ' + esc(e.description) : ''}${artist ? '' : ` · <span class="muted">${esc(e.artist || '-')}</span>`}</span>
+        <span class="nw">${money(c.total)}${c.due > 0 ? ` <span class="badge b-pending">Due ${money(c.due)}</span>` : ''}</span></div>`; }).join('')}
+      <div class="it" style="font-weight:700"><span>Collected ${money(sum(l, c => c.paid))}</span><span>Total ${money(sum(l, c => c.total))}</span></div></div></details>`;
+  }).join('') : '<div class="empty">No sales in this period</div>';
+}
+$('#aArtistRows').addEventListener('click', ev => { const tr = ev.target.closest('[data-artist]'); if (!tr || tr.dataset.artist === '(Not set)') return; $('#aArtist').value = tr.dataset.artist; renderSales(); scrollTo(0, 0); });
 
 /* ---------- Backup ---------- */
 const safeName = s => String(s).replace(/[^\w\- ]+/g, '').replace(/\s+/g, ' ').trim();

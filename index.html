@@ -66,6 +66,7 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 .nw{white-space:nowrap}
 .badge{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700;white-space:nowrap}
 .b-sale,.b-paid{background:#123a2a;color:var(--accent)}.b-inq{background:#14284a;color:var(--blue)}
+.b-qr{background:#2e1f4a;color:#c9a7ff;margin-left:4px}
 .b-partial{background:#3d3010;color:var(--warn)}.b-pending{background:#3d1419;color:var(--danger)}.b-conv{background:#2a2a2e;color:var(--muted)}
 .hint{font-size:12px;color:var(--accent);margin-top:4px;min-height:16px}
 .hint.err,.err{color:var(--danger)}
@@ -120,7 +121,22 @@ th{font-size:12px;color:var(--muted);font-weight:600}
   .stat{padding:10px 12px}.stat .v{font-size:19px}
   .toggle button{padding:9px 22px}
   .remrow td:nth-child(3){display:none}
+  .dk{display:none}
+  nav{gap:2px}
+  nav button{font-size:13px;padding:9px 2px}
 }
+.quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.day{border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:#141416}
+.day summary{list-style:none;cursor:pointer;padding:12px 14px;display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center}
+.day summary::-webkit-details-marker{display:none}
+.day summary .d{font-weight:600}
+.day summary .j{color:var(--muted);font-size:13px}
+.day summary .t{font-weight:700;text-align:right;min-width:80px}
+.day[open] summary{border-bottom:1px solid var(--line)}
+.day .items{padding:6px 14px 10px}
+.day .it{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.day .it:last-child{border-bottom:none}
+.qrcard{border-color:#7b5cc4}.qrcard h2{color:#c9a7ff}
 </style>
 </head>
 <body>
@@ -154,8 +170,9 @@ th{font-size:12px;color:var(--muted);font-weight:600}
     </div>
   </div>
   <nav>
-    <button data-tab="entry" class="active">New Entry</button>
+    <button data-tab="entry" class="active"><span class="dk">New </span>Entry</button>
     <button data-tab="records">Records</button>
+    <button data-tab="sales">Sales</button>
     <button data-tab="excel">Excel</button>
     <button data-tab="settings">Settings</button>
   </nav>
@@ -164,7 +181,7 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 <main>
 <div class="banner" id="backupBanner">No backup in the last 7 days. Go to <b>Excel</b> → <b>Save Backup</b>.</div>
 
-<div class="stats">
+<div class="stats" id="topStats">
   <div class="stat"><div class="k">Today's Sales</div><div class="v" id="sSales">₹0</div></div>
   <div class="stat"><div class="k">Collected Today</div><div class="v" id="sCollected">₹0</div></div>
   <div class="stat"><div class="k">Customers Today</div><div class="v" id="sCustomers">0</div></div>
@@ -172,6 +189,11 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 </div>
 
 <section class="tab active" id="tab-entry">
+  <div class="card qrcard" id="qrCard" style="display:none">
+    <h2>New from QR (today)</h2>
+    <table><tbody id="qrRows"></tbody></table>
+  </div>
+
   <div class="card rem" id="remCard" style="display:none">
     <h2>Reminders Today</h2>
     <table><tbody id="remRows"></tbody></table>
@@ -184,7 +206,7 @@ th{font-size:12px;color:var(--muted);font-weight:600}
       <span class="right muted" id="billNoLabel"></span>
     </div>
     <div class="grid g4">
-      <div><label>Mobile No. *</label><input id="fMobile" inputmode="numeric" maxlength="10" placeholder="10 digit number"><div class="hint" id="mobileHint"></div></div>
+      <div><label>Mobile No. *</label><input id="fMobile" inputmode="numeric" placeholder="10 digit number"><div class="hint" id="mobileHint"></div></div>
       <div><label>Name *</label><input id="fName" autocapitalize="words"></div>
       <div><label>Date *</label><input type="date" id="fDate"></div>
       <div><label>How did they know us?</label><select id="fRef"></select></div>
@@ -224,12 +246,37 @@ th{font-size:12px;color:var(--muted);font-weight:600}
   <div class="card">
     <div class="grid g4">
       <div><label>Search (name / mobile / bill no.)</label><input id="rSearch" placeholder="Type to search..."></div>
-      <div><label>Show</label><select id="rType"><option value="">All</option><option value="sale">Sales</option><option value="inquiry">Inquiries</option><option value="pending">Payment Pending</option></select></div>
+      <div><label>Show</label><select id="rType"><option value="">All</option><option value="sale">Sales</option><option value="inquiry">Inquiries</option><option value="pending">Payment Pending</option><option value="qr">From QR</option></select></div>
       <div><label>From</label><input type="date" id="rFrom"></div>
       <div><label>To</label><input type="date" id="rTo"></div>
     </div>
   </div>
   <div class="card" id="recBox"></div>
+</section>
+
+<section class="tab" id="tab-sales">
+  <div class="card">
+    <div class="grid g3">
+      <div><label>Artist</label><select id="aArtist"></select></div>
+      <div><label>From</label><input type="date" id="aFrom"></div>
+      <div><label>To</label><input type="date" id="aTo"></div>
+    </div>
+    <div class="quick">
+      <button class="btn sec sm" data-r="today">Today</button>
+      <button class="btn sec sm" data-r="yesterday">Yesterday</button>
+      <button class="btn sec sm" data-r="month">This Month</button>
+      <button class="btn sec sm" data-r="lastmonth">Last Month</button>
+      <button class="btn sec sm" data-r="all">All Time</button>
+    </div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="k">Total Sales</div><div class="v" id="aTotal">₹0</div></div>
+    <div class="stat"><div class="k">Collected</div><div class="v" id="aPaid">₹0</div></div>
+    <div class="stat"><div class="k">Jobs Done</div><div class="v" id="aJobs">0</div></div>
+    <div class="stat"><div class="k">Pending</div><div class="v" id="aDue">₹0</div></div>
+  </div>
+  <div class="card" id="aArtistCard"><h2>Artist-wise</h2><div class="tablewrap"><table><thead><tr><th>Artist</th><th class="num">Jobs</th><th class="num">Total</th><th class="num">Collected</th></tr></thead><tbody id="aArtistRows"></tbody></table></div></div>
+  <div class="card"><h2 id="aDaysTitle">Day by Day</h2><p class="muted" style="margin:-6px 0 12px;font-size:12px">Tap a day to see its entries</p><div id="aDays"></div></div>
 </section>
 
 <section class="tab" id="tab-excel">
