@@ -1104,14 +1104,6 @@ $('#tab-settings').addEventListener('click', ev => {
   if (!confirm(`Remove "${S[b.dataset.rm][b.dataset.i]}"?`)) return;
   S[b.dataset.rm].splice(b.dataset.i, 1); saveSettingsNow();
 });
-$('#pwBtn').onclick = async () => {
-  const a = $('#pw1').value, b = $('#pw2').value;
-  if (a.length < 6) { toast('Password must be at least 6 characters', true); return; }
-  if (a !== b) { toast('Passwords do not match', true); return; }
-  busy('Changing password...');
-  try { await api.changePassword(a); $('#pw1').value = $('#pw2').value = ''; toast('Password changed'); }
-  catch (e) { toast(errMsg(e), true); } finally { unbusy(); }
-};
 $('#logoutBtn').onclick = async () => {
   if (!confirm('Logout from this device?')) return;
   try { await api.signOut(); } catch (e) {}
@@ -1119,5 +1111,13 @@ $('#logoutBtn').onclick = async () => {
   location.reload();
 };
 
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading || saving || busyCount || $('#fMobile').value || $('#fName').value) return;
+    reloading = true; location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+}
 boot();
