@@ -34,6 +34,8 @@ function makeApi() {
     async signIn(email, password) { ok(await sb.auth.signInWithPassword({ email, password })); },
     async signOut() { await sb.auth.signOut(); },
     async changePassword(password) { ok(await sb.auth.updateUser({ password })); },
+    async sendEmailCode(email) { ok(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false } })); },
+    async verifyEmailCode(email, token) { ok(await sb.auth.verifyOtp({ email, token, type: 'email' })); },
     async loadEntries() {
       let all = [];
       for (let from = 0; ; from += 1000) {
@@ -221,7 +223,7 @@ function showTab(name) {
   if (name === 'settings') renderSettings();
   if (name === 'excel') renderExcelTab();
   if (name === 'sales') renderSales();
-  if (name === 'entry') { renderReminders(); renderQR(); renderDues(); }
+  if (name === 'entry') { renderReminders(); renderQR(); }
   scrollTo(0, 0);
 }
 
@@ -483,10 +485,12 @@ function loadIntoForm(e, convert) {
 
 /* ---------- Records ---------- */
 ['#rSearch', '#rType'].forEach(id => $(id).addEventListener('input', renderRecords));
-['#rFrom', '#rTo'].forEach(id => $(id).addEventListener('input', () => {
+let lastRange = ['', ''];
+['#rFrom', '#rTo'].forEach(id => $(id).addEventListener('change', async () => {
   const f = $('#rFrom').value, t = $('#rTo').value;
-  recDay = f && f === t ? f : f || t ? 'range' : 'all';
-  renderRecords();
+  const d = f && f === t ? f : f || t ? 'range' : 'all';
+  if (needsPin(d) && !(await unlock())) { $('#rFrom').value = lastRange[0]; $('#rTo').value = lastRange[1]; return; }
+  recDay = d; renderRecords();
 }));
 let recDay = null;
 const isoOf = dt => { const p = n => String(n).padStart(2, '0'); return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`; };
@@ -498,7 +502,8 @@ const monthRange = m => { const [y, mm] = m.split('-').map(Number); return [m + 
 const shiftMonth = (m, n) => { let [y, mm] = m.split('-').map(Number); mm += n; while (mm < 1) { mm += 12; y--; } while (mm > 12) { mm -= 12; y++; } return `${y}-${String(mm).padStart(2, '0')}`; };
 const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 const isLocked = () => !!S.pinHash && Date.now() > unlockedUntil;
-const needsPin = d => d === 'all' || (/^m:/.test(d) && d.slice(2) < curMonth());
+const olderThanMonth = from => !from || from < curMonth() + '-01';
+const needsPin = d => d === 'all' || (/^m:/.test(d) && d.slice(2) < curMonth()) || (d === 'range' && olderThanMonth($('#rFrom').value));
 async function hashPin(pin, salt) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pin));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -526,7 +531,7 @@ function unlock(sub) {
     $('#pinCancel').onclick = () => done(false);
   });
 }
-setInterval(() => { if (S.pinHash && unlockedUntil && Date.now() > unlockedUntil) { unlockedUntil = 0; if (needsPin(recDay || '') && $('#tab-records').classList.contains('active')) renderRecords(); } }, 15000);
+setInterval(() => { if (S.pinHash && unlockedUntil && Date.now() > unlockedUntil) { unlockedUntil = 0; if ($('#tab-records').classList.contains('active')) renderRecords(); if ($('#tab-sales').classList.contains('active')) renderSales(); } }, 15000);
 
 async function selectDay(d) {
   if (needsPin(d) && !(await unlock())) return;
@@ -613,9 +618,11 @@ function actionsHtml(e) {
 }
 const statusHtml = (e, c) => `<span class="badge ${badgeCls(c.status)}">${c.status === 'Converted' ? '→ ' + esc(e.converted_to) : c.status}</span>`;
 function renderRecords(scroll) {
+  renderDues();
   if (recDay === null) { recDay = today(); $('#rFrom').value = $('#rTo').value = recDay; scroll = true; }
   if (needsPin(recDay) && isLocked()) { recDay = recMode === 'month' ? 'm:' + curMonth() : today(); const r = recMode === 'month' ? monthRange(curMonth()) : [recDay, recDay]; $('#rFrom').value = r[0]; $('#rTo').value = r[1]; }
   renderDayPanel(scroll === true);
+  lastRange = [$('#rFrom').value, $('#rTo').value];
   const all = filteredRecords(), LIMIT = 150, list = all.slice(0, LIMIT);
   const box = $('#recBox');
   if (!list.length) { box.innerHTML = `<div class="empty">${$('#rSearch').value.trim() ? 'No match found' : 'No entries on this day'}</div>`; return; }
@@ -752,8 +759,9 @@ $('#dayBtn').onclick = () => {
   addSheet(wb, 'Day Summary', XLSX.utils.aoa_to_sheet(sum), [22, 12, 12]);
   shareFile(xlsxBlob(wb), `${S.studio.name} ${fmtDate(d)}.xlsx`);
 };
-$('#monthBtn').onclick = () => {
+$('#monthBtn').onclick = async () => {
   const m = $('#monthDate').value || today().slice(0, 7);
+  if (m < curMonth() && !(await unlock())) return;
   const list = sortList(E.filter(e => String(e.date).startsWith(m)));
   if (!list.length) { toast('No entries in this month', true); return; }
   const wb = XLSX.utils.book_new();
@@ -773,21 +781,29 @@ $('#monthBtn').onclick = () => {
 };
 
 /* ---------- Sales (artist-wise) ---------- */
-function setSalesRange(r) {
+async function setSalesRange(r) {
   const t = today(), [y, m] = t.split('-').map(Number), pad = n => String(n).padStart(2, '0');
   let f = '', to = '';
   if (r === 'today') f = to = t;
   if (r === 'yesterday') { const d = new Date(t + 'T00:00:00'); d.setDate(d.getDate() - 1); f = to = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
   if (r === 'month') { f = `${y}-${pad(m)}-01`; to = t; }
   if (r === 'lastmonth') { const ly = m === 1 ? y - 1 : y, lm = m === 1 ? 12 : m - 1; f = `${ly}-${pad(lm)}-01`; to = `${ly}-${pad(lm)}-${pad(new Date(ly, lm, 0).getDate())}`; }
+  if (olderThanMonth(f) && !(await unlock())) return;
   $('#aFrom').value = f; $('#aTo').value = to;
   renderSales();
 }
 $$('[data-r]').forEach(b => b.onclick = () => setSalesRange(b.dataset.r));
-['#aArtist', '#aFrom', '#aTo'].forEach(id => $(id).addEventListener('input', renderSales));
+let lastSales = ['', ''];
+$('#aArtist').addEventListener('input', renderSales);
+['#aFrom', '#aTo'].forEach(id => $(id).addEventListener('change', async () => {
+  if (olderThanMonth($('#aFrom').value) && !(await unlock())) { $('#aFrom').value = lastSales[0]; $('#aTo').value = lastSales[1]; return; }
+  renderSales();
+}));
 let salesInit = false;
 function renderSales() {
   if (!salesInit) { salesInit = true; setSalesRange('month'); return; }
+  if (olderThanMonth($('#aFrom').value) && isLocked()) { $('#aFrom').value = curMonth() + '-01'; $('#aTo').value = today(); }
+  lastSales = [$('#aFrom').value, $('#aTo').value];
   const sel = $('#aArtist'), cur = sel.value;
   const names = [...new Set([...S.artists, ...E.filter(e => e.type === 'sale' && e.artist).map(e => e.artist)])];
   sel.innerHTML = '<option value="">All Artists</option>' + names.map(a => `<option>${esc(a)}</option>`).join('');
@@ -839,13 +855,35 @@ $('#contactsBtn').onclick = () => {
 
 /* ---------- Backup ---------- */
 const safeName = s => String(s).replace(/[^\w\- ]+/g, '').replace(/\s+/g, ' ').trim();
-function backupText(list, settings) {
-  const lines = [`${S.studio.name} - BACKUP`, `Saved on: ${new Date().toLocaleString('en-IN')}`, `Total entries: ${list.length}`, ''];
-  list.forEach(e => { const c = calc(e);
-    lines.push([fmtDate(e.date), e.bill_no || 'INQUIRY', e.name, e.mobile, e.work, e.description, e.artist, e.reference,
-      e.type === 'sale' ? `Total ${c.total} | Paid ${c.paid} | Due ${c.due}` : c.status, e.photo_file ? 'Photo: ' + e.photo_file : ''].filter(Boolean).join(' | ')); });
-  lines.push('', MARK, JSON.stringify({ version: 2, settings, entries: list }));
-  return lines.join('\r\n');
+function backupText(list, from, to) {
+  const pad = (v, n) => { v = String(v ?? ''); return v.length > n ? v.slice(0, n - 1) + '…' : v.padEnd(n); };
+  const amt = n => Math.round(Number(n) || 0).toLocaleString('en-IN');
+  const sales = list.filter(e => e.type === 'sale'), line = '='.repeat(96), thin = '-'.repeat(96);
+  const tot = f => sales.reduce((s, e) => s + f(calc(e)), 0);
+  const out = [
+    `${S.studio.name} - BACKUP REPORT`,
+    `Saved on : ${new Date().toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`,
+    `Period   : ${from || to ? `${fmtDate(from) || 'Start'} to ${fmtDate(to) || 'Today'}` : 'All dates'}`,
+    `Entries  : ${list.length}  (Sales ${sales.length}, Inquiries ${list.length - sales.length})`,
+    `Totals   : Sales Rs. ${amt(tot(c => c.total))}  |  Collected Rs. ${amt(tot(c => c.paid))}  |  Pending Rs. ${amt(tot(c => c.due))}`,
+    line
+  ];
+  const byDay = {};
+  list.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+  Object.keys(byDay).sort().forEach(d => {
+    const day = byDay[d], ds = day.filter(e => e.type === 'sale'), dt = new Date(d + 'T00:00:00');
+    out.push('', `${fmtDate(d)}  ${dt.toLocaleDateString('en-IN', { weekday: 'long' })}   ·   Sales Rs. ${amt(ds.reduce((s, e) => s + calc(e).total, 0))}   ·   ${ds.length} sale(s), ${day.length - ds.length} inquiry(s)`, thin);
+    out.push(`${pad('BILL', 10)} ${pad('NAME', 20)} ${pad('MOBILE', 11)} ${pad('WORK', 10)} ${pad('ARTIST', 10)} ${pad('TOTAL', 9)} ${pad('PAID', 9)} DUE`);
+    day.forEach(e => {
+      const c = calc(e), sale = e.type === 'sale';
+      out.push(`${pad(sale ? e.bill_no : 'INQUIRY', 10)} ${pad(e.name, 20)} ${pad(e.mobile, 11)} ${pad(e.work, 10)} ${pad(e.artist || '-', 10)} ` +
+        (sale ? `${pad(amt(c.total), 9)} ${pad(amt(c.paid), 9)} ${amt(c.due)}` : (e.converted_to ? `Converted to ${e.converted_to}` : e.source === 'qr' ? 'From QR form' : '')));
+      const extra = [e.description, e.reference && 'Ref: ' + e.reference, e.photo_file && 'Photo: ' + e.photo_file].filter(Boolean).join('  |  ');
+      if (extra) out.push(`${' '.repeat(11)}${extra}`);
+    });
+  });
+  out.push('', line, 'To restore: Excel tab > Restore from Backup > choose this ZIP file.', 'Keep restore-data.json inside the ZIP. The app needs it to restore.');
+  return out.join('\r\n');
 }
 $('#backupBtn').onclick = async () => {
   const from = $('#bFrom').value, to = $('#bTo').value, withPhotos = $('#bPhotos').value === '1';
@@ -865,7 +903,8 @@ $('#backupBtn').onclick = async () => {
         try { zip.file(`photos/${name}.jpg`, await api.downloadPhoto(e.photo)); e.photo_file = `photos/${name}.jpg`; } catch (err) {}
       }
     }
-    zip.file('backup.txt', backupText(list, S));
+    zip.file('backup.txt', backupText(list, from, to));
+    zip.file('restore-data.json', JSON.stringify({ version: 2, settings: S, entries: list }));
     busyText('Creating ZIP...');
     const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/zip' });
     S.lastBackup = Date.now();
@@ -891,7 +930,8 @@ function convertOld(d) {
   };
 }
 function parseBackupText(text) {
-  const i = text.indexOf(MARK); if (i < 0) throw new Error('This is not a valid backup file');
+  const i = text.indexOf(MARK);
+  if (i < 0) throw new Error(/BACKUP REPORT/.test(text) ? 'Please choose the backup ZIP file, not backup.txt' : 'This is not a valid backup file');
   const d = JSON.parse(text.slice(i + MARK.length).trim());
   if (d.version === 2) return { settings: d.settings || {}, entries: d.entries || [] };
   if (Array.isArray(d.entries)) return convertOld(d);
@@ -933,8 +973,9 @@ $('#restoreFile').onchange = async ev => {
     let zip = null, text;
     if (/\.zip$/i.test(f.name) || f.type.includes('zip')) {
       zip = await JSZip.loadAsync(f);
-      const t = zip.file('backup.txt'); if (!t) throw new Error('backup.txt not found in ZIP');
-      text = await t.async('string');
+      const j = zip.file('restore-data.json');
+      if (j) text = MARK + (await j.async('string'));
+      else { const t = zip.file('backup.txt'); if (!t) throw new Error('This is not a valid backup file'); text = await t.async('string'); }
     } else text = await f.text();
     const data = parseBackupText(text);
     unbusy();
@@ -979,23 +1020,55 @@ $('#freeBtn').onclick = async () => {
 };
 
 /* ---------- Settings ---------- */
+let pinResetUntil = 0, codeSentAt = 0;
+const maskEmail = e => { const [a, d] = String(e || '').split('@'); return a ? a.slice(0, 2) + '***@' + (d || '') : ''; };
 function renderPinBox() {
-  const has = !!S.pinHash;
-  $('#pinStatus').textContent = has ? 'PIN is set. The ALL button and older months in Records ask for it. After unlocking, totals stay open for 5 minutes.' : 'No PIN set yet. Set one to lock the ALL button and older months in Records.';
-  $('#pinOldBox').style.display = has ? '' : 'none';
-  $('#pinLockNow').style.display = has ? '' : 'none';
+  const has = !!S.pinHash, verified = Date.now() < pinResetUntil;
+  $('#pinStatus').textContent = verified ? 'Email verified. Set the new PIN below.'
+    : has ? 'PIN is set. ALL, older months and old Sales periods ask for it. Totals stay open for 5 minutes after unlocking. Forgot it? Get a code on the owner email.'
+    : `No PIN set yet. To set one, a code will be sent to the owner email (${maskEmail(user && user.email)}).`;
+  $('#pinFields').style.display = has || verified ? '' : 'none';
+  $('#pinOldBox').style.display = has && !verified ? '' : 'none';
+  $('#pinSave').style.display = has || verified ? '' : 'none';
+  $('#pinSendCode').style.display = verified ? 'none' : '';
+  $('#pinSendCode').textContent = has ? 'Forgot PIN? Email code' : 'Send code to owner email';
+  $('#pinLockNow').style.display = has && !verified ? '' : 'none';
+  if (verified) $('#pinCodeBox').style.display = 'none';
   ['#pinOld', '#pinNew', '#pinNew2'].forEach(id => $(id).value = '');
 }
 ['#pinOld', '#pinNew', '#pinNew2'].forEach(id => $(id).addEventListener('input', () => { $(id).value = $(id).value.replace(/\D/g, '').slice(0, 4); }));
+$('#pinCode').addEventListener('input', () => { $('#pinCode').value = $('#pinCode').value.replace(/\D/g, '').slice(0, 8); });
+$('#pinSendCode').onclick = async () => {
+  const email = user && user.email;
+  if (!email) { toast('Please login again', true); return; }
+  if (Date.now() - codeSentAt < 60000) { toast(`Wait ${Math.ceil((60000 - (Date.now() - codeSentAt)) / 1000)} seconds before asking again`, true); return; }
+  busy('Sending code...');
+  try {
+    await api.sendEmailCode(email);
+    codeSentAt = Date.now();
+    $('#pinCodeSent').textContent = `A code was sent to ${maskEmail(email)}. Check inbox and spam, then enter it here.`;
+    $('#pinCodeBox').style.display = ''; $('#pinCode').value = ''; setTimeout(() => $('#pinCode').focus(), 50);
+  } catch (e) { toast(/rate|limit|seconds/i.test(e.message || '') ? 'Too many emails. Try again after some time.' : errMsg(e), true); }
+  finally { unbusy(); }
+};
+$('#pinVerify').onclick = async () => {
+  const code = $('#pinCode').value;
+  if (code.length < 6) { toast('Enter the code from the email', true); return; }
+  busy('Checking code...');
+  try { await api.verifyEmailCode(user.email, code); pinResetUntil = Date.now() + 10 * 60000; renderPinBox(); toast('Verified. Set the new PIN.'); }
+  catch (e) { toast(/expired|invalid|token/i.test(e.message || '') ? 'Wrong or expired code' : errMsg(e), true); }
+  finally { unbusy(); }
+};
 $('#pinSave').onclick = async () => {
-  const o = $('#pinOld').value, a = $('#pinNew').value, b = $('#pinNew2').value;
-  if (S.pinHash && await hashPin(o, S.pinSalt) !== S.pinHash) { toast('Current PIN is wrong', true); return; }
+  const o = $('#pinOld').value, a = $('#pinNew').value, b = $('#pinNew2').value, verified = Date.now() < pinResetUntil;
+  if (!S.pinHash && !verified) { toast('Verify the email code first', true); return; }
+  if (S.pinHash && !verified && await hashPin(o, S.pinSalt) !== S.pinHash) { toast('Current PIN is wrong', true); return; }
   if (!/^\d{4}$/.test(a)) { toast('New PIN must be exactly 4 digits', true); return; }
   if (a !== b) { toast('New PINs do not match', true); return; }
   const salt = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
   const prev = [S.pinHash, S.pinSalt];
   S.pinSalt = salt; S.pinHash = await hashPin(a, salt); unlockedUntil = 0;
-  if (!(await saveSettingsNow('PIN saved'))) { [S.pinHash, S.pinSalt] = prev; }
+  if (await saveSettingsNow('PIN saved')) pinResetUntil = 0; else [S.pinHash, S.pinSalt] = prev;
   renderPinBox();
 };
 $('#pinLockNow').onclick = () => { unlockedUntil = 0; toast('Locked'); };
