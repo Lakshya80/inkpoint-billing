@@ -144,6 +144,7 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 .day .items{padding:6px 14px 10px}
 .day .it{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:13px}
 .day .it:last-child{border-bottom:none}
+.dues{border-color:var(--warn)}.dues h2{color:var(--warn)}
 .qrcard{border-color:#7b5cc4}.qrcard h2{color:#c9a7ff}
 @media (max-width:1000px){.stats5{grid-template-columns:repeat(2,1fr)}.stats5 .stat:last-child{grid-column:span 2}}
 </style>
@@ -201,6 +202,12 @@ th{font-size:12px;color:var(--muted);font-weight:600}
   <div class="card qrcard" id="qrCard" style="display:none">
     <h2>New from QR (today)</h2>
     <table><tbody id="qrRows"></tbody></table>
+  </div>
+
+  <div class="card dues" id="duesCard" style="display:none">
+    <div class="row" style="margin-bottom:6px"><h2 style="margin:0">Pending Dues · Weekly Reminder</h2><button class="btn sm right" id="duesNext">Send next</button></div>
+    <p class="muted" style="font-size:12px;margin-bottom:8px" id="duesSub"></p>
+    <table><tbody id="duesRows"></tbody></table>
   </div>
 
   <div class="card rem" id="remCard" style="display:none">
@@ -263,6 +270,7 @@ th{font-size:12px;color:var(--muted);font-weight:600}
         <input type="date" id="dPick" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none">
       </div>
     </div>
+    <div class="toggle" style="margin-top:12px"><button id="mDay" class="on">Day</button><button id="mMonth">Month</button></div>
     <div class="strip" id="dStrip"></div>
     <div class="stats stats5" id="dStats" style="margin:12px 0 0">
       <div class="stat"><div class="k">Sales</div><div class="v" id="dSales">₹0</div></div>
@@ -326,6 +334,11 @@ th{font-size:12px;color:var(--muted);font-weight:600}
     </div>
   </div>
   <div class="card">
+    <h2>Customer Contacts</h2>
+    <p class="muted" style="margin-bottom:12px">Excel with only the name and mobile number of every customer (no duplicates).</p>
+    <button class="btn" id="contactsBtn">Contacts Excel</button>
+  </div>
+  <div class="card">
     <h2>Backup (.zip)</h2>
     <p class="muted" style="margin-bottom:12px">A ZIP with a readable backup.txt and a photos folder. Keep it on the hard disk / Google Drive.</p>
     <div class="grid g3">
@@ -349,6 +362,21 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 </section>
 
 <section class="tab" id="tab-settings">
+  <div class="card">
+    <h2>Owner PIN</h2>
+    <p class="muted" style="margin-bottom:12px" id="pinStatus"></p>
+    <div class="grid g3">
+      <div id="pinOldBox"><label>Current PIN</label><input type="password" inputmode="numeric" maxlength="4" autocomplete="off" id="pinOld"></div>
+      <div><label>New PIN (4 digits)</label><input type="password" inputmode="numeric" maxlength="4" autocomplete="off" id="pinNew"></div>
+      <div><label>Confirm New PIN</label><input type="password" inputmode="numeric" maxlength="4" autocomplete="off" id="pinNew2"></div>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="btn" id="pinSave">Save PIN</button><button class="btn sec" id="pinLockNow">Lock Now</button></div>
+  </div>
+  <div class="card">
+    <h2>Dues Reminder Day</h2>
+    <p class="muted" style="margin-bottom:12px">On this day each week, the Entry tab shows everyone with pending dues.</p>
+    <div class="row"><select id="duesDay" style="flex:1;min-width:150px"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select><button class="btn" id="duesDaySave">Save</button></div>
+  </div>
   <div class="card">
     <h2>Studio Details (on PDF bill)</h2>
     <div class="grid g3">
@@ -383,6 +411,13 @@ th{font-size:12px;color:var(--muted);font-weight:600}
 </main>
 </div>
 
+<div class="modal" id="pinModal"><div class="box" style="text-align:center">
+  <h2 style="margin:0">🔒 Owner PIN</h2>
+  <p class="muted" id="pinSub">Enter the 4-digit PIN to see these totals</p>
+  <input id="pinInput" type="password" inputmode="numeric" maxlength="4" autocomplete="off" style="font-size:30px;letter-spacing:18px;text-align:center">
+  <div class="hint err" id="pinErr"></div>
+  <div class="row" style="justify-content:center"><button class="btn sec" id="pinCancel">Cancel</button><button class="btn" id="pinOk">Unlock</button></div>
+</div></div>
 <div class="modal" id="photoModal"><img id="photoBig" alt=""><button class="btn sec" id="photoClose">Close</button></div>
 <div class="modal" id="shareModal"><div class="box"><p id="shareText"></p><button class="btn" id="shareGo">Share / Save</button><button class="btn sec" id="shareCancel">Cancel</button></div></div>
 <div class="busy" id="busy"><div class="box"><div class="spinner"></div><div id="busyText">Please wait...</div></div></div>

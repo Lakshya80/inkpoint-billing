@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS = {
   studio: { name: 'INKPOINT TATTOO', address: '', phone: '' },
   artists: [], works: ['Tattoo', 'Piercing', 'Studs'],
   references: ['Instagram', 'Google', 'Walk-in', 'Friend / Referral', 'Old Customer', 'WhatsApp', 'Facebook'],
-  lastBackup: null
+  lastBackup: null, pinHash: null, pinSalt: null, duesDay: 1
 };
 
 /* ---------- Supabase layer ---------- */
@@ -204,7 +204,7 @@ addEventListener('offline', () => setSync(false));
 setInterval(() => { if (user && document.visibilityState === 'visible' && !saving && !busyCount) refresh(true); }, 60000);
 
 function renderAll() {
-  refreshSelects(); renderStats(); renderReminders(); renderQR(); updateLabels();
+  refreshSelects(); renderStats(); renderReminders(); renderQR(); renderDues(); updateLabels();
   if ($('#tab-sales').classList.contains('active')) renderSales();
   if ($('#tab-records').classList.contains('active')) renderRecords();
   if ($('#tab-settings').classList.contains('active')) renderSettings();
@@ -221,7 +221,7 @@ function showTab(name) {
   if (name === 'settings') renderSettings();
   if (name === 'excel') renderExcelTab();
   if (name === 'sales') renderSales();
-  if (name === 'entry') { renderReminders(); renderQR(); }
+  if (name === 'entry') { renderReminders(); renderQR(); renderDues(); }
   scrollTo(0, 0);
 }
 
@@ -248,6 +248,52 @@ function renderReminders() {
       <button class="btn sm" data-act="conv" data-id="${e.id}">→ Sale</button>
       <button class="btn sec sm" data-act="done" data-id="${e.id}">Done</button></div></td></tr>`).join('');
 }
+
+function lastDuesDate() {
+  const t = new Date(today() + 'T00:00:00'), want = Number(S.duesDay ?? 1);
+  while (t.getDay() !== want) t.setDate(t.getDate() - 1);
+  return isoOf(t);
+}
+function duesGroups() {
+  const since = lastDuesDate(), g = {};
+  E.filter(e => e.type === 'sale' && calc(e).due > 0).forEach(e => { (g[e.mobile] = g[e.mobile] || []).push(e); });
+  return Object.values(g).map(list => {
+    list.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const last = list.reduce((m, e) => e.reminded_on && e.reminded_on > m ? e.reminded_on : m, '');
+    return { list, name: list[list.length - 1].name, mobile: list[0].mobile, total: list.reduce((s, e) => s + calc(e).due, 0), sent: last >= since };
+  }).sort((a, b) => b.total - a.total);
+}
+function renderDues() {
+  const groups = duesGroups(), todo = groups.filter(g => !g.sent);
+  $('#duesCard').style.display = todo.length ? 'block' : 'none';
+  if (!todo.length) return;
+  $('#duesSub').textContent = `${todo.length} customer${todo.length > 1 ? 's' : ''} to remind · ${money(todo.reduce((s, g) => s + g.total, 0))} pending in total`;
+  $('#duesRows').innerHTML = todo.map(g => `<tr class="remrow">
+    <td><b>${esc(g.name)}</b><br><small class="muted">${esc(g.mobile)}</small></td>
+    <td>${g.list.map(e => `${esc(e.bill_no)} <small class="muted">${fmtDate(e.date)}</small>`).join('<br>')}</td>
+    <td class="num"><b>${money(g.total)}</b></td>
+    <td><div class="acts" style="justify-content:flex-end">
+      <button class="wa" title="Send WhatsApp reminder" data-dues="${esc(g.mobile)}">${WA_ICON}</button>
+      <button class="btn sec sm" data-dues-skip="${esc(g.mobile)}">Skip</button></div></td></tr>`).join('');
+}
+async function markDues(mobile) {
+  const rows = E.filter(e => e.type === 'sale' && e.mobile === mobile && calc(e).due > 0).map(e => toRow(Object.assign({}, e, { reminded_on: today() })));
+  rows.forEach(putLocal); cacheSave(); renderDues();
+  try { await api.saveEntries(rows); } catch (e) { toast(errMsg(e), true); }
+}
+function sendDues(mobile) {
+  const g = duesGroups().find(x => x.mobile === mobile); if (!g) return;
+  const lines = g.list.map(e => { const c = calc(e); return `Bill ${e.bill_no} (${fmtDate(e.date)}): Total Rs. ${c.total}, Paid Rs. ${c.paid}, Remaining Rs. ${c.due}`; }).join('\n');
+  const msg = `Hi ${g.name}, this is ${S.studio.name}. This is a gentle reminder about your pending payment.\n\n${lines}${g.list.length > 1 ? `\n\nTotal remaining: Rs. ${g.total}` : ''}\n\nYou can pay at the studio or ask us for UPI details. Thank you!`;
+  window.open(`https://wa.me/91${g.mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+  markDues(mobile);
+}
+$('#duesRows').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.dataset.dues) sendDues(b.dataset.dues);
+  if (b.dataset.duesSkip) markDues(b.dataset.duesSkip);
+});
+$('#duesNext').onclick = () => { const g = duesGroups().find(x => !x.sent); if (g) sendDues(g.mobile); };
 
 function renderQR() {
   const t = today();
@@ -445,36 +491,103 @@ function loadIntoForm(e, convert) {
 let recDay = null;
 const isoOf = dt => { const p = n => String(n).padStart(2, '0'); return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`; };
 const shiftDay = (d, n) => { const dt = new Date(d + 'T00:00:00'); dt.setDate(dt.getDate() + n); return isoOf(dt); };
-function selectDay(d) {
+let recMode = 'day', unlockedUntil = 0;
+const UNLOCK_MS = 5 * 60 * 1000;
+const curMonth = () => today().slice(0, 7);
+const monthRange = m => { const [y, mm] = m.split('-').map(Number); return [m + '-01', `${m}-${String(new Date(y, mm, 0).getDate()).padStart(2, '0')}`]; };
+const shiftMonth = (m, n) => { let [y, mm] = m.split('-').map(Number); mm += n; while (mm < 1) { mm += 12; y--; } while (mm > 12) { mm -= 12; y++; } return `${y}-${String(mm).padStart(2, '0')}`; };
+const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+const isLocked = () => !!S.pinHash && Date.now() > unlockedUntil;
+const needsPin = d => d === 'all' || (/^m:/.test(d) && d.slice(2) < curMonth());
+async function hashPin(pin, salt) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pin));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+let pinFails = 0, pinBlockedUntil = 0;
+function unlock(sub) {
+  if (!isLocked()) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const m = $('#pinModal'), inp = $('#pinInput'), err = $('#pinErr');
+    $('#pinSub').textContent = sub || 'Enter the 4-digit PIN to see these totals';
+    inp.value = ''; err.textContent = ''; m.style.display = 'flex'; setTimeout(() => inp.focus(), 50);
+    const done = ok => { m.style.display = 'none'; inp.oninput = null; $('#pinOk').onclick = $('#pinCancel').onclick = null; resolve(ok); };
+    const check = async () => {
+      if (Date.now() < pinBlockedUntil) { err.textContent = `Too many tries. Wait ${Math.ceil((pinBlockedUntil - Date.now()) / 1000)} seconds.`; return; }
+      if (!/^\d{4}$/.test(inp.value)) { err.textContent = 'Enter 4 digits'; return; }
+      if (await hashPin(inp.value, S.pinSalt) === S.pinHash) { pinFails = 0; unlockedUntil = Date.now() + UNLOCK_MS; done(true); }
+      else {
+        pinFails++; inp.value = '';
+        if (pinFails >= 5) { pinFails = 0; pinBlockedUntil = Date.now() + 30000; err.textContent = 'Too many tries. Wait 30 seconds.'; }
+        else err.textContent = 'Wrong PIN';
+      }
+    };
+    inp.oninput = () => { inp.value = inp.value.replace(/\D/g, '').slice(0, 4); err.textContent = ''; if (inp.value.length === 4) check(); };
+    $('#pinOk').onclick = check;
+    $('#pinCancel').onclick = () => done(false);
+  });
+}
+setInterval(() => { if (S.pinHash && unlockedUntil && Date.now() > unlockedUntil) { unlockedUntil = 0; if (needsPin(recDay || '') && $('#tab-records').classList.contains('active')) renderRecords(); } }, 15000);
+
+async function selectDay(d) {
+  if (needsPin(d) && !(await unlock())) return;
   recDay = d;
-  $('#rFrom').value = d === 'all' ? '' : d; $('#rTo').value = d === 'all' ? '' : d;
+  if (/^m:/.test(d)) { const [f, t] = monthRange(d.slice(2)); $('#rFrom').value = f; $('#rTo').value = t; }
+  else { $('#rFrom').value = d === 'all' ? '' : d; $('#rTo').value = d === 'all' ? '' : d; }
   renderRecords(true);
 }
-$('#dToday').onclick = () => selectDay(today());
-$('#dPrev').onclick = () => selectDay(shiftDay(/^\d{4}/.test(recDay) ? recDay : today(), -1));
-$('#dNext').onclick = () => { const n = shiftDay(/^\d{4}/.test(recDay) ? recDay : today(), 1); if (n <= today()) selectDay(n); };
-$('#dCal').onclick = () => { const i = $('#dPick'); i.value = /^\d{4}/.test(recDay) ? recDay : today(); i.max = today(); try { i.showPicker(); } catch (e) { i.focus(); i.click(); } };
+function setMode(mode) {
+  recMode = mode;
+  $('#mDay').classList.toggle('on', mode === 'day'); $('#mMonth').classList.toggle('on', mode === 'month');
+  $('#dToday').textContent = mode === 'day' ? 'Today' : 'This Month';
+  $('#dCal').style.display = mode === 'day' ? '' : 'none';
+  $('#dPrev').title = mode === 'day' ? 'Previous day' : 'Previous month'; $('#dNext').title = mode === 'day' ? 'Next day' : 'Next month';
+  selectDay(mode === 'day' ? today() : 'm:' + curMonth());
+}
+$('#mDay').onclick = () => { if (recMode !== 'day') setMode('day'); };
+$('#mMonth').onclick = () => { if (recMode !== 'month') setMode('month'); };
+const baseDay = () => /^\d{4}/.test(recDay) ? recDay : today();
+const baseMonth = () => /^m:/.test(recDay) ? recDay.slice(2) : curMonth();
+$('#dToday').onclick = () => selectDay(recMode === 'day' ? today() : 'm:' + curMonth());
+$('#dPrev').onclick = () => selectDay(recMode === 'day' ? shiftDay(baseDay(), -1) : 'm:' + shiftMonth(baseMonth(), -1));
+$('#dNext').onclick = () => {
+  if (recMode === 'day') { const n = shiftDay(baseDay(), 1); if (n <= today()) selectDay(n); }
+  else { const n = shiftMonth(baseMonth(), 1); if (n <= curMonth()) selectDay('m:' + n); }
+};
+$('#dCal').onclick = () => { const i = $('#dPick'); i.value = baseDay(); i.max = today(); try { i.showPicker(); } catch (e) { i.focus(); i.click(); } };
 $('#dPick').addEventListener('change', () => { if ($('#dPick').value) selectDay($('#dPick').value); });
 $('#dStrip').addEventListener('click', ev => { const b = ev.target.closest('[data-day]'); if (b) selectDay(b.dataset.day); });
 function renderDayPanel(scroll) {
-  const t = today(), byDay = {};
-  E.forEach(e => { if (e.type === 'sale') byDay[e.date] = (byDay[e.date] || 0) + calc(e).total; });
-  const first = E.reduce((m, e) => e.date < m ? e.date : m, t);
-  const limit = shiftDay(t, -365), start = first < limit ? limit : first;
-  const days = []; for (let d = t; d >= start; d = shiftDay(d, -1)) days.push(d);
-  if (days.length < 14) for (let d = shiftDay(days[days.length - 1], -1); days.length < 14; d = shiftDay(d, -1)) days.push(d);
+  const t = today(), cm = curMonth(), locked = isLocked();
   const short = n => n >= 1000 ? '₹' + (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k' : '₹' + Math.round(n);
-  $('#dStrip').innerHTML = `<button data-day="all" class="${recDay === 'all' ? 'on' : ''}"><span class="w">ALL</span><span class="dd">∞</span><span class="amt">dates</span></button>` +
-    days.map(d => { const dt = new Date(d + 'T00:00:00');
+  const allChip = `<button data-day="all" class="${recDay === 'all' ? 'on' : ''}"><span class="w">ALL</span><span class="dd">∞</span><span class="amt">${locked ? '🔒' : 'dates'}</span></button>`;
+  const first = E.reduce((m, e) => e.date < m ? e.date : m, t);
+  if (recMode === 'month') {
+    const byMonth = {};
+    E.forEach(e => { if (e.type === 'sale') { const k = String(e.date).slice(0, 7); byMonth[k] = (byMonth[k] || 0) + calc(e).total; } });
+    const months = []; for (let m = cm; m >= first.slice(0, 7) && months.length < 36; m = shiftMonth(m, -1)) months.push(m);
+    while (months.length < 6) months.push(shiftMonth(months[months.length - 1], -1));
+    $('#dStrip').innerHTML = allChip + months.map(m => {
+      const dt = new Date(m + '-01T00:00:00'), hide = locked && m < cm;
+      return `<button data-day="m:${m}" class="${recDay === 'm:' + m ? 'on' : ''}"><span class="w">${m === cm ? 'THIS MONTH' : dt.getFullYear()}</span><span class="dd">${dt.toLocaleDateString('en-IN', { month: 'short' })}</span><span class="amt">${hide ? '🔒' : byMonth[m] ? short(byMonth[m]) : ''}</span></button>`;
+    }).join('');
+  } else {
+    const byDay = {};
+    E.forEach(e => { if (e.type === 'sale') byDay[e.date] = (byDay[e.date] || 0) + calc(e).total; });
+    const limit = shiftDay(t, -365), start = first < limit ? limit : first;
+    const days = []; for (let d = t; d >= start; d = shiftDay(d, -1)) days.push(d);
+    if (days.length < 14) for (let d = shiftDay(days[days.length - 1], -1); days.length < 14; d = shiftDay(d, -1)) days.push(d);
+    $('#dStrip').innerHTML = allChip + days.map(d => { const dt = new Date(d + 'T00:00:00');
       return `<button data-day="${d}" class="${recDay === d ? 'on' : ''}"><span class="w">${d === t ? 'TODAY' : dt.toLocaleDateString('en-IN', { weekday: 'short' }).toUpperCase()}</span><span class="dd">${dt.getDate()} ${dt.toLocaleDateString('en-IN', { month: 'short' })}</span><span class="amt">${byDay[d] ? short(byDay[d]) : ''}</span></button>`; }).join('');
+  }
   const from = $('#rFrom').value, to = $('#rTo').value;
   const inRange = E.filter(e => (!from || e.date >= from) && (!to || e.date <= to));
   const sales = inRange.filter(e => e.type === 'sale'), sum = f => sales.reduce((s, e) => s + f(calc(e)), 0);
   $('#dSales').textContent = money(sum(c => c.total)); $('#dPaid').textContent = money(sum(c => c.paid)); $('#dDue').textContent = money(sum(c => c.due));
   $('#dCust').textContent = sales.length; $('#dInq').textContent = inRange.filter(e => e.type === 'inquiry').length;
   $('#dTitle').textContent = recDay === 'all' ? 'All Dates' : recDay === 'range' ? `${fmtDate(from) || 'Start'} to ${fmtDate(to) || 'Today'}`
+    : /^m:/.test(recDay) ? (recDay.slice(2) === cm ? 'This Month · ' : '') + monthName(recDay.slice(2))
     : (recDay === t ? 'Today · ' : '') + new Date(recDay + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
-  $('#dNext').disabled = !/^\d{4}/.test(recDay) || recDay >= t;
+  $('#dNext').disabled = recMode === 'day' ? (!/^\d{4}/.test(recDay) || recDay >= t) : (!/^m:/.test(recDay) || recDay.slice(2) >= cm);
   if (scroll) { const on = $('#dStrip .on'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }
 }
 matchMedia(NARROW_Q).addEventListener('change', () => { if ($('#tab-records').classList.contains('active')) renderRecords(); });
@@ -501,6 +614,7 @@ function actionsHtml(e) {
 const statusHtml = (e, c) => `<span class="badge ${badgeCls(c.status)}">${c.status === 'Converted' ? '→ ' + esc(e.converted_to) : c.status}</span>`;
 function renderRecords(scroll) {
   if (recDay === null) { recDay = today(); $('#rFrom').value = $('#rTo').value = recDay; scroll = true; }
+  if (needsPin(recDay) && isLocked()) { recDay = recMode === 'month' ? 'm:' + curMonth() : today(); const r = recMode === 'month' ? monthRange(curMonth()) : [recDay, recDay]; $('#rFrom').value = r[0]; $('#rTo').value = r[1]; }
   renderDayPanel(scroll === true);
   const all = filteredRecords(), LIMIT = 150, list = all.slice(0, LIMIT);
   const box = $('#recBox');
@@ -713,6 +827,16 @@ function renderSales() {
 }
 $('#aArtistRows').addEventListener('click', ev => { const tr = ev.target.closest('[data-artist]'); if (!tr || tr.dataset.artist === '(Not set)') return; $('#aArtist').value = tr.dataset.artist; renderSales(); scrollTo(0, 0); });
 
+$('#contactsBtn').onclick = () => {
+  const m = {};
+  E.forEach(e => { if (!e.mobile) return; const p = m[e.mobile]; if (!p || String(e.created_at) > String(p.created_at)) m[e.mobile] = e; });
+  const rows = Object.values(m).map(e => ({ Name: e.name, Mobile: e.mobile })).sort((a, b) => a.Name.localeCompare(b.Name));
+  if (!rows.length) { toast('No customers yet', true); return; }
+  const wb = XLSX.utils.book_new();
+  addSheet(wb, 'Contacts', XLSX.utils.json_to_sheet(rows), [26, 14]);
+  shareFile(xlsxBlob(wb), `${S.studio.name} Contacts ${fmtDate(today())}.xlsx`);
+};
+
 /* ---------- Backup ---------- */
 const safeName = s => String(s).replace(/[^\w\- ]+/g, '').replace(/\s+/g, ' ').trim();
 function backupText(list, settings) {
@@ -855,7 +979,30 @@ $('#freeBtn').onclick = async () => {
 };
 
 /* ---------- Settings ---------- */
+function renderPinBox() {
+  const has = !!S.pinHash;
+  $('#pinStatus').textContent = has ? 'PIN is set. The ALL button and older months in Records ask for it. After unlocking, totals stay open for 5 minutes.' : 'No PIN set yet. Set one to lock the ALL button and older months in Records.';
+  $('#pinOldBox').style.display = has ? '' : 'none';
+  $('#pinLockNow').style.display = has ? '' : 'none';
+  ['#pinOld', '#pinNew', '#pinNew2'].forEach(id => $(id).value = '');
+}
+['#pinOld', '#pinNew', '#pinNew2'].forEach(id => $(id).addEventListener('input', () => { $(id).value = $(id).value.replace(/\D/g, '').slice(0, 4); }));
+$('#pinSave').onclick = async () => {
+  const o = $('#pinOld').value, a = $('#pinNew').value, b = $('#pinNew2').value;
+  if (S.pinHash && await hashPin(o, S.pinSalt) !== S.pinHash) { toast('Current PIN is wrong', true); return; }
+  if (!/^\d{4}$/.test(a)) { toast('New PIN must be exactly 4 digits', true); return; }
+  if (a !== b) { toast('New PINs do not match', true); return; }
+  const salt = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+  const prev = [S.pinHash, S.pinSalt];
+  S.pinSalt = salt; S.pinHash = await hashPin(a, salt); unlockedUntil = 0;
+  if (!(await saveSettingsNow('PIN saved'))) { [S.pinHash, S.pinSalt] = prev; }
+  renderPinBox();
+};
+$('#pinLockNow').onclick = () => { unlockedUntil = 0; toast('Locked'); };
+$('#duesDaySave').onclick = async () => { S.duesDay = Number($('#duesDay').value); await saveSettingsNow('Reminder day saved'); renderDues(); };
+
 function renderSettings() {
+  renderPinBox(); $('#duesDay').value = String(S.duesDay ?? 1);
   $('#sName').value = S.studio.name; $('#sAddr').value = S.studio.address; $('#sPhone').value = S.studio.phone;
   ['artists', 'works', 'references'].forEach(k => {
     $('#list-' + k).innerHTML = S[k].length ? S[k].map((x, i) => `<span class="chip">${esc(x)}<button data-rm="${k}" data-i="${i}">✕</button></span>`).join('') : '<span class="muted">None yet</span>';

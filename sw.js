@@ -1,4 +1,4 @@
-const CACHE = 'inkpoint-online-v5';
+const CACHE = 'inkpoint-online-v6';
 const FILES = [
   './', './index.html', './app.js', './config.js', './manifest.json',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png',
